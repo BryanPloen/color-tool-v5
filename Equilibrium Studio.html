@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Equilibrium</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..600&display=swap">
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+
+<div class="tool">
+  <header class="bar">
+    <div class="bar-left">
+      <span class="brand">EQ</span>
+      <span class="sep" aria-hidden="true">/</span>
+      <span class="meta" id="meta">5 &middot; OKLCH</span>
+    </div>
+    <div class="bar-right">
+      <div class="seg" id="tempSeg" role="group" aria-label="Temperature">
+        <button type="button" data-temp="0.2" aria-pressed="false">Calm</button>
+        <button type="button" data-temp="0.55" aria-pressed="true">Mid</button>
+        <button type="button" data-temp="0.9" aria-pressed="false">Wild</button>
+      </div>
+      <div class="stepper" role="group" aria-label="Number of colors">
+        <button id="dec" type="button" aria-label="Fewer colors">&minus;</button>
+        <output id="cnt" aria-live="polite">5</output>
+        <button id="inc" type="button" aria-label="More colors">+</button>
+      </div>
+      <button id="shuffle" class="tbtn primary" type="button">Shuffle<kbd>Space</kbd></button>
+      <button id="copyAll" class="tbtn" type="button">Copy</button>
+      <span class="vsep" aria-hidden="true"></span>
+      <button id="undo" class="ibtn" type="button" disabled aria-label="Undo" title="Undo (Ctrl+Z)">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+      </button>
+      <button id="redo" class="ibtn" type="button" disabled aria-label="Redo" title="Redo (Ctrl+Y)">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="bench">
+    <aside class="rail" aria-label="Generated colors">
+      <div id="rows" class="swatches" role="list" aria-label="Colors"></div>
+    </aside>
+
+    <section class="field" aria-label="Color space blueprints and specimen">
+      <div class="blueprints">
+        <div class="bp bp-2d" aria-label="2D OKLab trap blueprint">
+          <div class="bp-tag"><span>01</span> OKLAB TRAP &middot; A&ndash;B &amp; L</div>
+          <div class="edwrap" id="edwrap">
+            <canvas id="slice" width="260" height="260" aria-hidden="true"></canvas>
+            <canvas id="slice2" width="260" height="260" aria-hidden="true"></canvas>
+            <svg id="ed" viewBox="0 0 420 320" role="group" aria-label="Palette editor. The disc shows hue and chroma, the bar shows lightness."></svg>
+          </div>
+          <div class="bp-foot"><span>Drag ring, points, or L-band</span><span>Shift+Space locks ring</span></div>
+        </div>
+
+        <div class="bp bp-3d" aria-label="3D OKLab space blueprint">
+          <div class="bp-tag"><span>02</span> 3D PROJECTION &middot; GAMUT &amp; PATH</div>
+          <div class="space3d-wrap" id="space3dwrap">
+            <canvas id="space3d" role="img" aria-label="Interactive 3D OKLab color space showing the sRGB gamut, trap cylinder, curve path, and palette points. Drag to orbit, double-click to reset."></canvas>
+          </div>
+          <div class="bp-foot">
+            <span id="space3dInfo"></span>
+            <span>Drag orbit &middot; 2&times; reset</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="specimen" aria-label="Real-world design specimens">
+        <div class="spec-head">
+          <div class="bp-tag"><span>03</span> SPECIMEN</div>
+          <div class="seg" id="specSeg" role="group" aria-label="Specimen layout">
+            <button type="button" data-spec="web" aria-pressed="true">Web UI</button>
+            <button type="button" data-spec="editorial" aria-pressed="false">Editorial</button>
+            <button type="button" data-spec="brand" aria-pressed="false">Brand</button>
+          </div>
+        </div>
+
+        <div id="poster" class="spec-stage" data-mode="web">
+          <!-- 1. WEB UI SPECIMEN -->
+          <div class="sp sp-web" aria-label="Web interface specimen">
+            <div class="sw-nav">
+              <span class="sw-logo"><i></i>MONOLITH</span>
+              <span class="sw-links"><span>Work</span><span>Index</span><span>Studio</span></span>
+              <span class="sw-cta">Start trial</span>
+            </div>
+            <div class="sw-body">
+              <div class="sw-hero">
+                <span class="sw-pill">Release 4.2</span>
+                <div class="sw-h">Design systems with perceptual balance.</div>
+                <div class="sw-p">Build accessible interfaces where every surface, border, and callout holds its weight.</div>
+                <div class="sw-actions">
+                  <span class="sw-btn primary">Deploy</span>
+                  <span class="sw-btn ghost">Documentation</span>
+                </div>
+              </div>
+              <div class="sw-cards">
+                <div class="sw-card c1">
+                  <span class="sw-ck">CONTRAST</span>
+                  <strong class="sw-cv">AA+</strong>
+                  <span class="sw-bar"><i></i></span>
+                </div>
+                <div class="sw-card c2">
+                  <span class="sw-ck">TOKENS</span>
+                  <strong class="sw-cv">24</strong>
+                  <span class="sw-dots"><i></i><i></i><i></i></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. EDITORIAL SPREAD SPECIMEN -->
+          <div class="sp sp-editorial" aria-label="Editorial magazine spread specimen">
+            <div class="se-left">
+              <div class="se-meta"><span>ISSUE 09 &middot; ARCHITECTURE &amp; FORM</span><span>P. 42</span></div>
+              <div class="se-h">Quiet<br>Structures</div>
+              <div class="se-quote">Color is never decorative; it sets the acoustic temperature of a room before a single word is read.</div>
+              <div class="se-cols">
+                <p>Spatial hierarchy emerges when neutral surfaces step back and let a single chromatic accent anchor the eye.</p>
+                <p>Across print and daylight, tonal discipline carries more weight than saturation alone.</p>
+              </div>
+            </div>
+            <div class="se-right">
+              <div class="se-plate">
+                <span class="se-geo1"></span>
+                <span class="se-geo2"></span>
+                <span class="se-badge">FIG. 04</span>
+              </div>
+              <div class="se-cap">Plate IV &mdash; Tonal study in pigment and shadow.</div>
+            </div>
+          </div>
+
+          <!-- 3. BRAND IDENTITY & PACKAGING SPECIMEN -->
+          <div class="sp sp-brand" aria-label="Brand identity specimen">
+            <div class="sb-card dark">
+              <div class="sb-top"><span class="sb-mark"></span><span class="sb-id">NO. 014</span></div>
+              <div class="sb-name">ATELIER<br>NORD</div>
+              <div class="sb-sub">Z&Uuml;RICH &middot; TOKYO</div>
+            </div>
+            <div class="sb-pack">
+              <div class="sb-label">
+                <span class="sb-tag">EDITION 03</span>
+                <div class="sb-big">AN</div>
+                <div class="sb-spec"><span>NET 250G</span><span>ROAST 08</span></div>
+              </div>
+            </div>
+            <div class="sb-stamp">
+              <span class="sb-st-k">STUDIO MARK</span>
+              <span class="sb-st-v">2026</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="js/main.js"></script>
+</body></html>
