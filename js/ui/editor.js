@@ -1,136 +1,207 @@
 /* The editor: a disc of hue and chroma with the trap's ring, and a bar of lightness with the trap's band.
    This module only builds and draws the SVG and canvases; editor-input.js handles the pointer and keys. */
 
-import { clamp, labToHex, labToLin, linearToSrgb } from '../color.js';
-import { AB } from '../model.js';
-import { $, sv, inkFor } from './dom.js';
+import { clamp, labToHex, labToLinearRgb, linearToSrgb } from '../color.js';
+import { EDITOR_AB_HALF_WIDTH } from '../model.js';
+import { requireElement, setAttributes, createSvgElement, readableTextColor } from './dom.js';
 
-/* editor geometry, in viewBox units (420 x 320) */
-var VW = 420, VH = 320, PX = 10, PY = 10, PW = 300;
-export var CXp = PX + PW / 2, CYp = PY + PW / 2, S = PW / (2 * AB);
-var BCX = 384, BX0 = 362, BW = 44, BY0 = 10;
-export var BH = 300;
-export function px(a) { return CXp + a * S; }
-export function py(b) { return CYp - b * S; }
-export function by(L) { return BY0 + BH - L * BH; }
-export function Lfy(y) { return (BY0 + BH - y) / BH; }
+/* ---------- geometry, in viewBox units (420 x 320) ---------- */
+const VIEWBOX_WIDTH = 420, VIEWBOX_HEIGHT = 320;
+const DISC_LEFT = 10, DISC_TOP = 10, DISC_SIZE = 300;
+const DISC_CENTER_X = DISC_LEFT + DISC_SIZE / 2, DISC_CENTER_Y = DISC_TOP + DISC_SIZE / 2;
+export const DISC_UNITS_PER_AB = DISC_SIZE / (2 * EDITOR_AB_HALF_WIDTH);
+const BAR_CENTER_X = 384, BAR_LEFT = 362, BAR_WIDTH = 44, BAR_TOP = 10;
+export const BAR_HEIGHT = 300;
+const BAR_LANE_SPACING = 12, BAR_LANE_COUNT = 3;
+const KNOB_EDGE_MARGIN = 8, KNOB_MIN_CLEARANCE = 20;
 
-var svg = $('#ed'), g = {}, dotsD = [], dotsB = [], lastSliceL = -1, lastGradKey = '';
-var slice = $('#slice'), slice2 = $('#slice2'), sctx = slice.getContext('2d'), sctx2 = slice2.getContext('2d'), SN = slice.width;
+export const discX = (a) => DISC_CENTER_X + a * DISC_UNITS_PER_AB;
+export const discY = (b) => DISC_CENTER_Y - b * DISC_UNITS_PER_AB;
+export const discXToA = (x) => (x - DISC_CENTER_X) / DISC_UNITS_PER_AB;
+export const discYToB = (y) => -(y - DISC_CENTER_Y) / DISC_UNITS_PER_AB;
+export const barY = (lightness) => BAR_TOP + BAR_HEIGHT - lightness * BAR_HEIGHT;
+export const barYToLightness = (y) => (BAR_TOP + BAR_HEIGHT - y) / BAR_HEIGHT;
 
-export function toSvg(e) { var r = svg.getBoundingClientRect(); return { x: (e.clientX - r.left) * VW / r.width, y: (e.clientY - r.top) * VH / r.height }; }
-/* forget the cached slice and bar gradient, so the next draw repaints them */
-export function resetEditorCache() { lastSliceL = -1; lastGradKey = ''; }
+/* ---------- elements ---------- */
+const editorSvg = requireElement('#editor');
+const sliceFaintCanvas = requireElement('#sliceFaint');      /* the whole slice, faded */
+const sliceInRingCanvas = requireElement('#sliceInRing');    /* the same slice, clipped to the ring */
+const sliceFaintContext = sliceFaintCanvas.getContext('2d');
+const sliceInRingContext = sliceInRingCanvas.getContext('2d');
+const SLICE_RESOLUTION = sliceFaintCanvas.width;
+const GAMUT_EDGE_FEATHER = 0.012;   /* how far out of gamut (linear RGB) a slice pixel fades to transparent */
 
-export function buildEditor(n) {
-  svg.innerHTML = ''; dotsD = []; dotsB = [];
-  var defs = sv('defs', {}, svg);
-  g.lg = sv('linearGradient', { id: 'lg', x1: 0, y1: 1, x2: 0, y2: 0 }, defs);
-  g.stops = []; for (var i = 0; i <= 8; i++) g.stops.push(sv('stop', { offset: (i / 8 * 100) + '%', 'stop-color': '#888' }, g.lg));
-  var cp = sv('clipPath', { id: 'pclip' }, defs); sv('rect', { x: PX, y: PY, width: PW, height: PW, rx: 4 }, cp);
-  var cb = sv('clipPath', { id: 'bclip' }, defs); sv('rect', { x: BX0, y: BY0, width: BW, height: BH, rx: 8 }, cb);
+let parts = {}, discDots = [], barDots = [];
+let lastSliceLightness = -1, lastBarGradientKey = '', knobAngle = -Math.PI / 4;
 
-  [0.1, 0.2, 0.3].forEach(function (c) { sv('circle', { cx: CXp, cy: CYp, r: c * S, 'class': 'guide', 'clip-path': 'url(#pclip)' }, svg); });
-  sv('line', { x1: PX, y1: CYp, x2: PX + PW, y2: CYp, 'class': 'guide' }, svg);
-  sv('line', { x1: CXp, y1: PY, x2: CXp, y2: PY + PW, 'class': 'guide' }, svg);
-  sv('rect', { x: PX, y: PY, width: PW, height: PW, rx: 4, 'class': 'frame' }, svg);
-
-  var gr = sv('g', { 'clip-path': 'url(#pclip)' }, svg);
-  g.body = sv('circle', { 'class': 'bodyhit', 'data-role': 'move' }, gr);
-  g.ringU = sv('circle', { 'class': 'ringvis u' }, gr);
-  g.ringO = sv('circle', { 'class': 'ringvis o' }, gr);
-  g.ringHit = sv('circle', { 'class': 'ringhit', 'data-role': 'ring' }, gr);
-  g.knob = sv('circle', { 'class': 'knob', r: 6.5, 'data-role': 'ring' }, svg);
-
-  g.bar = sv('rect', { x: BX0, y: BY0, width: BW, height: BH, rx: 8, fill: 'url(#lg)', 'class': 'bar' }, svg);
-  var bg = sv('g', { 'clip-path': 'url(#bclip)' }, svg);
-  g.dimT = sv('rect', { x: BX0, width: BW, 'class': 'dim' }, bg);
-  g.dimB = sv('rect', { x: BX0, width: BW, 'class': 'dim' }, bg);
-  g.bandRect = sv('rect', { x: BCX - 34, width: 68, rx: 8, 'class': 'bandrect' }, svg);
-  g.bandBody = sv('rect', { x: BCX - 34, width: 68, 'class': 'bandbody', 'data-role': 'bmove' }, svg);
-  g.edgeT = sv('rect', { x: BCX - 40, width: 80, height: 20, 'class': 'edge', 'data-role': 'btop' }, svg);
-  g.edgeB = sv('rect', { x: BCX - 40, width: 80, height: 20, 'class': 'edge', 'data-role': 'bbot' }, svg);
-  g.pillT = sv('rect', { x: BCX - 14, width: 28, height: 9, rx: 4.5, 'class': 'pill' }, svg);
-  g.pillB = sv('rect', { x: BCX - 14, width: 28, height: 9, rx: 4.5, 'class': 'pill' }, svg);
-
-  for (var k = 0; k < n; k++) {
-    var d = sv('g', { 'class': 'pd', 'data-role': 'pd', 'data-i': k, tabindex: 0, role: 'button' }, svg);
-    sv('circle', { 'class': 'halo' }, d); sv('circle', { 'class': 'dot' }, d); sv('circle', { 'class': 'lockmark', r: 2.6 }, d); sv('circle', { 'class': 'hit', r: 21 }, d);
-    dotsD.push(d);
-  }
-  for (var m = 0; m < n; m++) {
-    var b = sv('g', { 'class': 'pb', 'data-role': 'pb', 'data-i': m }, svg);
-    sv('circle', { 'class': 'halo' }, b); sv('circle', { 'class': 'dot' }, b); sv('circle', { 'class': 'hit', r: 10 }, b);
-    dotsB.push(b);
-  }
+/* Pointer position in viewBox units, or null while the editor has no size (hidden). */
+export function pointerToViewBox(event) {
+  const rect = editorSvg.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  return { x: (event.clientX - rect.left) * VIEWBOX_WIDTH / rect.width, y: (event.clientY - rect.top) * VIEWBOX_HEIGHT / rect.height };
 }
-function setPos(grp, x, y) { grp.setAttribute('transform', 'translate(' + x.toFixed(2) + ' ' + y.toFixed(2) + ')'); }
-var knobAng = -Math.PI / 4;
-function knobPos(cx, cy, rr, p) {
-  function pos(a) { return [cx + rr * Math.cos(a), cy + rr * Math.sin(a)]; }
-  function clearance(a) {
-    var q = pos(a); if (q[0] < PX + 8 || q[0] > PX + PW - 8 || q[1] < PY + 8 || q[1] > PY + PW - 8) return -1;
-    var m = 1e9; p.colors.forEach(function (c) { m = Math.min(m, Math.hypot(q[0] - px(c.pos[1]), q[1] - py(c.pos[2]))); }); return m;
-  }
-  if (clearance(knobAng) < 20) {
-    var best = knobAng, bc = -2;
-    for (var k = 0; k < 24; k++) { var a = -Math.PI / 4 + k * Math.PI / 12, c = clearance(a); if (c > bc) { bc = c; best = a; } }
-    knobAng = best;
-  }
-  return pos(knobAng);
+/* Forget the cached slice and bar gradient, so the next draw repaints them. */
+export function resetEditorCache() {
+  lastSliceLightness = -1;
+  lastBarGradientKey = '';
 }
-export function drawEditor(v, p, sel) {
-  var tr = v.trap, cx = px(tr.a), cy = py(tr.b), rr = tr.r * S;
-  slice2.style.clipPath = 'circle(' + (rr / PW * 100).toFixed(3) + '% at ' + ((cx - PX) / PW * 100).toFixed(3) + '% ' + ((cy - PY) / PW * 100).toFixed(3) + '%)';
-  [g.body, g.ringU, g.ringO, g.ringHit].forEach(function (c) { c.setAttribute('cx', cx); c.setAttribute('cy', cy); c.setAttribute('r', rr); });
-  var kp = knobPos(cx, cy, rr, p);
-  g.knob.setAttribute('cx', kp[0]); g.knob.setAttribute('cy', kp[1]);
 
-  var yt = by(tr.l1), yb = by(tr.l0);
-  g.dimT.setAttribute('y', BY0); g.dimT.setAttribute('height', Math.max(0, yt - BY0));
-  g.dimB.setAttribute('y', yb); g.dimB.setAttribute('height', Math.max(0, BY0 + BH - yb));
-  [g.bandRect, g.bandBody].forEach(function (r) { r.setAttribute('y', yt); r.setAttribute('height', yb - yt); });
-  g.edgeT.setAttribute('y', yt - 10); g.edgeB.setAttribute('y', yb - 10);
-  g.pillT.setAttribute('y', yt - 4.5); g.pillB.setAttribute('y', yb - 4.5);
+export function buildEditor(count) {
+  editorSvg.replaceChildren();
+  const defs = createSvgElement('defs', {}, editorSvg);
+  const barGradient = createSvgElement('linearGradient', { id: 'lightnessGradient', x1: 0, y1: 1, x2: 0, y2: 0 }, defs);
+  const gradientStops = Array.from({ length: 9 }, (_, i) => createSvgElement('stop', { offset: `${i / 8 * 100}%`, 'stop-color': '#888' }, barGradient));
+  const discClip = createSvgElement('clipPath', { id: 'discClip' }, defs);
+  createSvgElement('rect', { x: DISC_LEFT, y: DISC_TOP, width: DISC_SIZE, height: DISC_SIZE, rx: 4 }, discClip);
+  const barClip = createSvgElement('clipPath', { id: 'barClip' }, defs);
+  createSvgElement('rect', { x: BAR_LEFT, y: BAR_TOP, width: BAR_WIDTH, height: BAR_HEIGHT, rx: 8 }, barClip);
+
+  for (const chroma of [0.1, 0.2, 0.3]) createSvgElement('circle', { cx: DISC_CENTER_X, cy: DISC_CENTER_Y, r: chroma * DISC_UNITS_PER_AB, class: 'guide', 'clip-path': 'url(#discClip)' }, editorSvg);
+  createSvgElement('line', { x1: DISC_LEFT, y1: DISC_CENTER_Y, x2: DISC_LEFT + DISC_SIZE, y2: DISC_CENTER_Y, class: 'guide' }, editorSvg);
+  createSvgElement('line', { x1: DISC_CENTER_X, y1: DISC_TOP, x2: DISC_CENTER_X, y2: DISC_TOP + DISC_SIZE, class: 'guide' }, editorSvg);
+  createSvgElement('rect', { x: DISC_LEFT, y: DISC_TOP, width: DISC_SIZE, height: DISC_SIZE, rx: 4, class: 'frame' }, editorSvg);
+
+  const ringGroup = createSvgElement('g', { 'clip-path': 'url(#discClip)' }, editorSvg);
+  parts = {
+    gradientStops,
+    trapBody: createSvgElement('circle', { class: 'bodyhit', 'data-role': 'move-trap' }, ringGroup),
+    ringUnderlay: createSvgElement('circle', { class: 'ringvis u' }, ringGroup),
+    ringOutline: createSvgElement('circle', { class: 'ringvis o' }, ringGroup),
+    ringHitArea: createSvgElement('circle', { class: 'ringhit', 'data-role': 'resize-ring' }, ringGroup),
+    ringKnob: createSvgElement('circle', { class: 'knob', r: 6.5, 'data-role': 'resize-ring' }, editorSvg)
+  };
+  createSvgElement('rect', { x: BAR_LEFT, y: BAR_TOP, width: BAR_WIDTH, height: BAR_HEIGHT, rx: 8, fill: 'url(#lightnessGradient)', class: 'bar' }, editorSvg);
+  const dimGroup = createSvgElement('g', { 'clip-path': 'url(#barClip)' }, editorSvg);
+  Object.assign(parts, {
+    dimAboveBand: createSvgElement('rect', { x: BAR_LEFT, width: BAR_WIDTH, class: 'dim' }, dimGroup),
+    dimBelowBand: createSvgElement('rect', { x: BAR_LEFT, width: BAR_WIDTH, class: 'dim' }, dimGroup),
+    bandOutline: createSvgElement('rect', { x: BAR_CENTER_X - 34, width: 68, rx: 8, class: 'bandrect' }, editorSvg),
+    bandBody: createSvgElement('rect', { x: BAR_CENTER_X - 34, width: 68, class: 'bandbody', 'data-role': 'move-band' }, editorSvg),
+    bandTopEdge: createSvgElement('rect', { x: BAR_CENTER_X - 40, width: 80, height: 20, class: 'edge', 'data-role': 'band-top' }, editorSvg),
+    bandBottomEdge: createSvgElement('rect', { x: BAR_CENTER_X - 40, width: 80, height: 20, class: 'edge', 'data-role': 'band-bottom' }, editorSvg),
+    bandTopPill: createSvgElement('rect', { x: BAR_CENTER_X - 14, width: 28, height: 9, rx: 4.5, class: 'pill' }, editorSvg),
+    bandBottomPill: createSvgElement('rect', { x: BAR_CENTER_X - 14, width: 28, height: 9, rx: 4.5, class: 'pill' }, editorSvg)
+  });
+
+  discDots = Array.from({ length: count }, (_, index) => {
+    const group = createSvgElement('g', { class: 'pd', 'data-role': 'disc-point', 'data-index': index, tabindex: 0, role: 'button' }, editorSvg);
+    const halo = createSvgElement('circle', { class: 'halo' }, group);
+    const dot = createSvgElement('circle', { class: 'dot' }, group);
+    const lockMark = createSvgElement('circle', { class: 'lockmark', r: 2.6 }, group);
+    createSvgElement('circle', { class: 'hit', r: 21 }, group);
+    return { group, halo, dot, lockMark };
+  });
+  barDots = Array.from({ length: count }, (_, index) => {
+    const group = createSvgElement('g', { class: 'pb', 'data-role': 'bar-point', 'data-index': index }, editorSvg);
+    const halo = createSvgElement('circle', { class: 'halo' }, group);
+    const dot = createSvgElement('circle', { class: 'dot' }, group);
+    createSvgElement('circle', { class: 'hit', r: 10 }, group);
+    return { group, halo, dot };
+  });
+}
+
+const placeAt = (group, x, y) => group.setAttribute('transform', `translate(${x.toFixed(2)} ${y.toFixed(2)})`);
+
+/* Keep the ring's resize knob where it was, unless it would sit on a color dot or outside the disc. */
+function placeRingKnob(centerX, centerY, ringRadius, palette) {
+  const positionAt = (angle) => [centerX + ringRadius * Math.cos(angle), centerY + ringRadius * Math.sin(angle)];
+  const clearanceAt = (angle) => {
+    const [x, y] = positionAt(angle);
+    if (x < DISC_LEFT + KNOB_EDGE_MARGIN || x > DISC_LEFT + DISC_SIZE - KNOB_EDGE_MARGIN ||
+      y < DISC_TOP + KNOB_EDGE_MARGIN || y > DISC_TOP + DISC_SIZE - KNOB_EDGE_MARGIN) return -1;
+    return Math.min(1e9, ...palette.colors.map((color) => Math.hypot(x - discX(color.position[1]), y - discY(color.position[2]))));
+  };
+  if (clearanceAt(knobAngle) < KNOB_MIN_CLEARANCE) {
+    let bestAngle = knobAngle, bestClearance = -2;
+    for (let k = 0; k < 24; k++) {
+      const angle = -Math.PI / 4 + k * Math.PI / 12, clearance = clearanceAt(angle);
+      if (clearance > bestClearance) { bestClearance = clearance; bestAngle = angle; }
+    }
+    knobAngle = bestAngle;
+  }
+  return positionAt(knobAngle);
+}
+
+export function drawEditor(view, palette, selectedIndex) {
+  const { trap } = view, centerX = discX(trap.a), centerY = discY(trap.b), ringRadius = trap.radius * DISC_UNITS_PER_AB;
+  const toDiscPercent = (value) => (value / DISC_SIZE * 100).toFixed(3);
+  sliceInRingCanvas.style.clipPath = `circle(${toDiscPercent(ringRadius)}% at ${toDiscPercent(centerX - DISC_LEFT)}% ${toDiscPercent(centerY - DISC_TOP)}%)`;
+  for (const circle of [parts.trapBody, parts.ringUnderlay, parts.ringOutline, parts.ringHitArea]) setAttributes(circle, { cx: centerX, cy: centerY, r: ringRadius });
+  const [knobX, knobY] = placeRingKnob(centerX, centerY, ringRadius, palette);
+  setAttributes(parts.ringKnob, { cx: knobX, cy: knobY });
+
+  const bandTopY = barY(trap.lightnessMax), bandBottomY = barY(trap.lightnessMin);
+  setAttributes(parts.dimAboveBand, { y: BAR_TOP, height: Math.max(0, bandTopY - BAR_TOP) });
+  setAttributes(parts.dimBelowBand, { y: bandBottomY, height: Math.max(0, BAR_TOP + BAR_HEIGHT - bandBottomY) });
+  for (const rect of [parts.bandOutline, parts.bandBody]) setAttributes(rect, { y: bandTopY, height: bandBottomY - bandTopY });
+  parts.bandTopEdge.setAttribute('y', bandTopY - 10);
+  parts.bandBottomEdge.setAttribute('y', bandBottomY - 10);
+  parts.bandTopPill.setAttribute('y', bandTopY - 4.5);
+  parts.bandBottomPill.setAttribute('y', bandBottomY - 4.5);
 
   /* lanes on the bar: neighbors in lightness take different lanes */
-  var order = p.colors.map(function (c, i) { return i; }).sort(function (a, b) { return p.colors[b].pos[0] - p.colors[a].pos[0] || a - b; });
-  var lane = []; order.forEach(function (i, rank) { lane[i] = rank % 3; });
-  p.colors.forEach(function (c, i) {
-    var lock = c.locked, ink = inkFor(c.hex);
-    var d = dotsD[i], b = dotsB[i];
-    setPos(d, px(c.pos[1]), py(c.pos[2])); setPos(b, BCX + (lane[i] - 1) * 12, by(c.pos[0]));
-    d.firstChild.nextSibling.setAttribute('fill', c.hex); b.firstChild.nextSibling.setAttribute('fill', c.hex);
-    var lm = d.children[2]; lm.setAttribute('fill', ink); lm.setAttribute('visibility', lock ? 'visible' : 'hidden');
-    d.setAttribute('aria-label', 'Color ' + (i + 1) + ', ' + c.hex.toUpperCase() + (lock ? ', locked' : '') + '. Arrow keys move it.');
+  const lightToDark = palette.colors.map((_, i) => i).sort((first, second) => palette.colors[second].position[0] - palette.colors[first].position[0] || first - second);
+  const laneOf = [];
+  lightToDark.forEach((colorIndex, rank) => { laneOf[colorIndex] = rank % BAR_LANE_COUNT; });
+  palette.colors.forEach((color, i) => {
+    const discDot = discDots[i], barDot = barDots[i];
+    placeAt(discDot.group, discX(color.position[1]), discY(color.position[2]));
+    placeAt(barDot.group, BAR_CENTER_X + (laneOf[i] - 1) * BAR_LANE_SPACING, barY(color.position[0]));
+    discDot.dot.setAttribute('fill', color.hex);
+    barDot.dot.setAttribute('fill', color.hex);
+    setAttributes(discDot.lockMark, { fill: readableTextColor(color.hex), visibility: color.isLocked ? 'visible' : 'hidden' });
+    discDot.group.setAttribute('aria-label', `Color ${i + 1}, ${color.hex.toUpperCase()}${color.isLocked ? ', locked' : ''}. Arrow keys move it.`);
   });
 
   /* disc background: every color available at the selected dot's lightness */
-  var s = sel >= 0 && sel < p.colors.length ? p.colors[sel] : null;
-  var L = s ? s.pos[0] : (tr.l0 + tr.l1) / 2;
-  if (Math.abs(L - lastSliceL) > 0.003) { drawSlice(L); lastSliceL = L; }
-  var ga = s ? s.pos[1] : tr.a, gb = s ? s.pos[2] : tr.b, gk = ga.toFixed(3) + ',' + gb.toFixed(3);
-  if (gk !== lastGradKey) { lastGradKey = gk; g.stops.forEach(function (st, i) { st.setAttribute('stop-color', labToHex([i / 8, ga, gb])); }); }
+  const selected = palette.colors[selectedIndex] ?? null;
+  const sliceLightness = selected ? selected.position[0] : (trap.lightnessMin + trap.lightnessMax) / 2;
+  if (Math.abs(sliceLightness - lastSliceLightness) > 0.003) {
+    drawSlice(sliceLightness);
+    lastSliceLightness = sliceLightness;
+  }
+  const gradientA = selected ? selected.position[1] : trap.a, gradientB = selected ? selected.position[2] : trap.b;
+  const gradientKey = `${gradientA.toFixed(3)},${gradientB.toFixed(3)}`;
+  if (gradientKey !== lastBarGradientKey) {
+    lastBarGradientKey = gradientKey;
+    parts.gradientStops.forEach((stop, i) => stop.setAttribute('stop-color', labToHex([i / 8, gradientA, gradientB])));
+  }
 }
-/* enlarge the current color's dots on the disc and the bar */
-export function highlightEditor(h) {
-  dotsD.forEach(function (d, i) { var on = i === h; d.firstChild.setAttribute('r', on ? 13.5 : 11.5); d.firstChild.nextSibling.setAttribute('r', on ? 11 : 9); });
-  dotsB.forEach(function (d, i) { var on = i === h; d.firstChild.setAttribute('r', on ? 10 : 8.5); d.firstChild.nextSibling.setAttribute('r', on ? 8 : 6.5); });
+
+/* Enlarge the current color's dots on the disc and the bar. */
+export function highlightEditor(highlightedIndex) {
+  discDots.forEach(({ halo, dot }, i) => {
+    const isOn = i === highlightedIndex;
+    halo.setAttribute('r', isOn ? 13.5 : 11.5);
+    dot.setAttribute('r', isOn ? 11 : 9);
+  });
+  barDots.forEach(({ halo, dot }, i) => {
+    const isOn = i === highlightedIndex;
+    halo.setAttribute('r', isOn ? 10 : 8.5);
+    dot.setAttribute('r', isOn ? 8 : 6.5);
+  });
 }
-function drawSlice(L) {
-  var img = sctx.createImageData(SN, SN), d = img.data, k = 0;
-  for (var j = 0; j < SN; j++) {
-    var b = -((j + 0.5) / SN * 2 - 1) * AB;
-    for (var i = 0; i < SN; i++, k += 4) {
-      var a = ((i + 0.5) / SN * 2 - 1) * AB, c = labToLin(L, a, b);
-      var over = Math.max(c[0], c[1], c[2], 1) - 1, under = -Math.min(c[0], c[1], c[2], 0), miss = Math.max(over, under);
-      if (miss > 0.012) { d[k + 3] = 0; continue; }
-      d[k] = Math.round(clamp(linearToSrgb(clamp(c[0], 0, 1)), 0, 1) * 255);
-      d[k + 1] = Math.round(clamp(linearToSrgb(clamp(c[1], 0, 1)), 0, 1) * 255);
-      d[k + 2] = Math.round(clamp(linearToSrgb(clamp(c[2], 0, 1)), 0, 1) * 255);
-      d[k + 3] = miss <= 0 ? 255 : Math.round(255 * (1 - miss / 0.012));
+
+const toByte = (linearChannel) => Math.round(clamp(linearToSrgb(clamp(linearChannel, 0, 1)), 0, 1) * 255);
+
+function drawSlice(lightness) {
+  const image = sliceFaintContext.createImageData(SLICE_RESOLUTION, SLICE_RESOLUTION), pixels = image.data;
+  let offset = 0;
+  for (let row = 0; row < SLICE_RESOLUTION; row++) {
+    const b = -((row + 0.5) / SLICE_RESOLUTION * 2 - 1) * EDITOR_AB_HALF_WIDTH;
+    for (let column = 0; column < SLICE_RESOLUTION; column++, offset += 4) {
+      const a = ((column + 0.5) / SLICE_RESOLUTION * 2 - 1) * EDITOR_AB_HALF_WIDTH;
+      const [red, green, blue] = labToLinearRgb(lightness, a, b);
+      const overshoot = Math.max(red, green, blue, 1) - 1, undershoot = -Math.min(red, green, blue, 0);
+      const outOfGamut = Math.max(overshoot, undershoot);
+      if (outOfGamut > GAMUT_EDGE_FEATHER) { pixels[offset + 3] = 0; continue; }
+      pixels[offset] = toByte(red);
+      pixels[offset + 1] = toByte(green);
+      pixels[offset + 2] = toByte(blue);
+      pixels[offset + 3] = outOfGamut <= 0 ? 255 : Math.round(255 * (1 - outOfGamut / GAMUT_EDGE_FEATHER));
     }
   }
-  sctx.putImageData(img, 0, 0);
-  sctx2.clearRect(0, 0, SN, SN); sctx2.drawImage(slice, 0, 0);
+  sliceFaintContext.putImageData(image, 0, 0);
+  sliceInRingContext.clearRect(0, 0, SLICE_RESOLUTION, SLICE_RESOLUTION);
+  sliceInRingContext.drawImage(sliceFaintCanvas, 0, 0);
 }

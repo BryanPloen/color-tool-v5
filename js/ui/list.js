@@ -1,41 +1,41 @@
 /* Swatch rail: full-bleed color blocks with hexcode and lock only. */
 
-import { $, el, inkFor } from './dom.js';
+import { requireElement, createHtmlElement, readableTextColor } from './dom.js';
 
-var rowsEl = $('#rows'), rows = [];
+const swatchList = requireElement('#swatchList');
+let swatchRows = [];   /* [{ row, copyButton, hexLabel, lockButton }] */
 
-var LOCK_SVG = '<svg class="open" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.6-1.7"/></svg>' +
+const LOCK_ICONS = '<svg class="open" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.6-1.7"/></svg>' +
   '<svg class="closed" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none"/></svg>';
 
-export function buildList(n) {
-  rowsEl.innerHTML = '';
-  for (var i = 0; i < n; i++) {
-    var r = el('div', 'row', rowsEl);
-    r.dataset.i = i;
-    r.setAttribute('role', 'listitem');
-    var m = el('button', 'r-main', r);
-    m.type = 'button';
-    el('span', 'hex', m);
-    var l = el('button', 'r-lock', r);
-    l.type = 'button';
-    l.innerHTML = LOCK_SVG;
-    l.setAttribute('aria-pressed', 'false');
-  }
-  rows = [].slice.call(rowsEl.children);
-}
-
-export function drawList(p) {
-  p.colors.forEach(function (c, i) {
-    var hex = c.hex.toUpperCase(), r = rows[i], m = r.firstChild, l = r.lastChild;
-    r.style.setProperty('--c', c.hex);
-    r.style.setProperty('--fg', inkFor(c.hex));
-    m.firstChild.textContent = hex;
-    m.setAttribute('aria-label', 'Copy ' + hex);
-    l.setAttribute('aria-pressed', c.locked ? 'true' : 'false');
-    l.setAttribute('aria-label', (c.locked ? 'Unlock ' : 'Lock ') + hex);
+export function buildList(count) {
+  swatchList.replaceChildren();
+  swatchRows = Array.from({ length: count }, (_, index) => {
+    const row = createHtmlElement('li', 'row', swatchList);
+    row.dataset.index = index;
+    const copyButton = createHtmlElement('button', 'r-main', row);
+    copyButton.type = 'button';
+    const hexLabel = createHtmlElement('span', 'hex', copyButton);
+    const lockButton = createHtmlElement('button', 'r-lock', row);
+    lockButton.type = 'button';
+    lockButton.innerHTML = LOCK_ICONS;
+    lockButton.setAttribute('aria-pressed', 'false');
+    return { row, copyButton, hexLabel, lockButton };
   });
 }
 
-export function highlightList(h) {
-  rows.forEach(function (r, i) { r.classList.toggle('cur', i === h); });
+export function drawList(palette) {
+  palette.colors.forEach((color, i) => {
+    const { row, copyButton, hexLabel, lockButton } = swatchRows[i], hex = color.hex.toUpperCase();
+    row.style.setProperty('--swatch-color', color.hex);
+    row.style.setProperty('--swatch-text', readableTextColor(color.hex));
+    hexLabel.textContent = hex;
+    copyButton.setAttribute('aria-label', `Copy ${hex}`);
+    lockButton.setAttribute('aria-pressed', String(color.isLocked));
+    lockButton.setAttribute('aria-label', `${color.isLocked ? 'Unlock' : 'Lock'} ${hex}`);
+  });
+}
+
+export function highlightList(highlightedIndex) {
+  swatchRows.forEach(({ row }, i) => row.classList.toggle('cur', i === highlightedIndex));
 }

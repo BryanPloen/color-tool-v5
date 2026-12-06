@@ -1,216 +1,238 @@
 /* Equilibrium Studio: the engine's self-test. Run it from the console with __studio.tests(). */
 
-import { hexToLab, labToHex, rgbToHex, labInGamut, dist, contrastRatio, makeRng } from './color.js';
-import { normTrap, cloneState, labOf, helixPoints, shuffle, BAND, MIN_CONTRAST, newRegion, setCount, dragDisc, dragBar, setRadius, setBand, moveTrap, toggleLock, relax, palette, refinePigment, contrastMatrix, setTemp } from './model.js';
+import { hexToLab, labToHex, rgbToHex, isLabInGamut, labDistance, contrastRatio, maxPairContrast, createSeededRandom } from './color.js';
+import {
+  normalizeTrap, cloneState, pointToLab, generateHarmonyPoints, shuffleWithinRing, shuffleNewRegion, setColorCount,
+  movePointOnDisc, setPointLightness, setTrapRadius, setLightnessBandEdge, moveTrapCenter, togglePointLock, readPalette,
+  refinePigment, buildContrastMatrix, setTemperature, SHUFFLE_BAND, WCAG_AA_CONTRAST, DEFAULT_TEMPERATURE, DEFAULT_SPECIMEN
+} from './model.js';
 
-export function testSuite() {
-  var out = [];
-  function t(name, fn) { out.push({ name: name, fn: fn }); }
-  var seeds = []; for (var i = 0; i < 40; i++) seeds.push('t' + i);
-  var TRAPS = [
-    { a: 0.02, b: -0.02, r: 0.06, l0: 0.30, l1: 0.90 }, { a: 0.03, b: 0.02, r: 0.09, l0: 0.30, l1: 0.88 },
-    { a: 0, b: 0.03, r: 0.17, l0: 0.45, l1: 0.75 }, { a: 0, b: 0, r: 0.20, l0: 0.25, l1: 0.90 }
-  ];
-  function st(n, seed, trap) { return { seed: seed, trap: normTrap(trap || TRAPS[1]), pts: helixPoints(n, seed) }; }
-  function hx(s) { return palette(s).hexes.join(); }
-  function mean(a) { return a.reduce(function (x, y) { return x + y; }, 0) / a.length; }
+const SEEDS = Array.from({ length: 40 }, (_, i) => `t${i}`);
+const TEST_TRAPS = [
+  { a: 0.02, b: -0.02, radius: 0.06, lightnessMin: 0.30, lightnessMax: 0.90 },
+  { a: 0.03, b: 0.02, radius: 0.09, lightnessMin: 0.30, lightnessMax: 0.88 },
+  { a: 0, b: 0.03, radius: 0.17, lightnessMin: 0.45, lightnessMax: 0.75 },
+  { a: 0, b: 0, radius: 0.20, lightnessMin: 0.25, lightnessMax: 0.90 }
+];
+const createTestState = (count, seed, trap = TEST_TRAPS[1]) => ({
+  seed, temperature: DEFAULT_TEMPERATURE, specimen: DEFAULT_SPECIMEN, trap: normalizeTrap(trap), points: generateHarmonyPoints(count, seed)
+});
+const paletteKey = (state) => readPalette(state).hexes.join();
+const mean = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
+const spread = (values) => Math.max(...values) - Math.min(...values);
+const ringDistance = (point) => Math.hypot(point.x, point.y);
 
-  t('OKLab matches known values', function () {
-    var w = hexToLab('#ffffff'), k = hexToLab('#000000'), r = hexToLab('#ff0000');
-    var ok = Math.abs(w[0] - 1) < 1e-3 && Math.abs(w[1]) < 1e-3 && Math.abs(k[0]) < 1e-6 &&
-      Math.abs(r[0] - 0.628) < 2e-3 && Math.abs(r[1] - 0.2249) < 2e-3 && Math.abs(r[2] - 0.1258) < 2e-3;
-    return { ok: ok, detail: 'red is L ' + r[0].toFixed(3) + ' a ' + r[1].toFixed(3) + ' b ' + r[2].toFixed(3) };
-  });
-  t('hex to OKLab to hex is lossless', function () {
-    var rng = makeRng('roundtrip'), bad = 0;
-    for (var i = 0; i < 500; i++) { var h = rgbToHex([rng(), rng(), rng()]); if (labToHex(hexToLab(h)) !== h) bad++; }
-    return { ok: bad === 0, detail: '500 random colors, ' + bad + ' mismatches' };
-  });
-  t('same seed, same palette. Different seeds differ', function () {
-    var set = {}, bad = 0;
-    seeds.forEach(function (sd) { var a = hx(st(5, sd)), b = hx(st(5, sd)); if (a !== b) bad++; set[a] = 1; });
-    var n = Object.keys(set).length;
-    return { ok: bad === 0 && n === seeds.length, detail: bad + ' repeats differ, ' + n + ' distinct of ' + seeds.length };
-  });
-  t('every layout point sits inside the trap', function () {
-    var bad = 0;
-    for (var n = 3; n <= 8; n++) seeds.forEach(function (sd) {
-      helixPoints(n, sd).forEach(function (p) { if (Math.hypot(p.x, p.y) > 1 + 1e-9 || Math.abs(p.z) > 1) bad++; });
-    });
-    return { ok: bad === 0, detail: 'counts 3 to 8, 40 seeds, ' + bad + ' outside' };
-  });
-  t('every color is a real sRGB color', function () {
-    var worst = 0, wide = { a: 0, b: 0, r: 0.3, l0: 0, l1: 1 };
-    seeds.forEach(function (sd) { palette(st(8, sd, wide)).colors.forEach(function (c) { if (!labInGamut(c.pos, 1e-3)) worst++; }); });
-    return { ok: worst === 0, detail: 'widest trap, 8 colors, 40 seeds, ' + worst + ' outside the gamut' };
-  });
-  t('harmony templates keep swatches distinct', function () {
-    var lo = Infinity, ms = [];
-    [3, 5, 8].forEach(function (n) { TRAPS.forEach(function (tr) { seeds.slice(0, 20).forEach(function (sd) { var d = palette(st(n, sd, tr)).dmin; lo = Math.min(lo, d); ms.push(d); }); }); });
-    return { ok: lo > 0.035 && mean(ms) > 0.12, detail: 'closest pair in 720 palettes: ' + lo.toFixed(3) + ' (mean ' + mean(ms).toFixed(3) + ')' };
-  });
-  t('60-30-10 chroma hierarchy: accent out-chromas ground and ink', function () {
-    var okCount = 0;
-    seeds.forEach(function (sd) {
-      var pts = helixPoints(5, sd);
-      var gRad = Math.hypot(pts[0].x, pts[0].y), iRad = Math.hypot(pts[4].x, pts[4].y);
-      var maxMid = Math.max.apply(null, pts.slice(1, 4).map(function (p) { return Math.hypot(p.x, p.y); }));
-      if (maxMid >= 0.90 && gRad <= 0.35 && iRad <= 0.35) okCount++;
-    });
-    return { ok: okCount === seeds.length, detail: okCount + ' of ' + seeds.length + ' palettes have quiet ground/ink and a rim hero accent' };
-  });
-  t('shuffled palettes meet the WCAG AA contrast floor', function () {
-    var worst = Infinity, bad = 0;
-    seeds.forEach(function (sd) {
-      var p = palette(newRegion(st(5, 'x', TRAPS[1]), sd)), best = 1;
-      for (var i = 0; i < p.hexes.length; i++) for (var j = i + 1; j < p.hexes.length; j++) best = Math.max(best, contrastRatio(p.hexes[i], p.hexes[j]));
-      worst = Math.min(worst, best);
-      if (best < MIN_CONTRAST) bad++;
-    });
-    return { ok: bad === 0, detail: '40 mood shuffles, lowest max contrast ' + worst.toFixed(2) + ':1 (' + bad + ' below ' + MIN_CONTRAST + ':1)' };
-  });
-  t('newRegion explores varied moods (tint and chroma)', function () {
-    var rs = [], tints = [];
-    seeds.forEach(function (sd) {
-      var t = newRegion(st(5, 'x', TRAPS[1]), sd).trap;
-      rs.push(t.r); tints.push(Math.hypot(t.a, t.b));
-    });
-    var rSpan = Math.max.apply(null, rs) - Math.min.apply(null, rs);
-    var tSpan = Math.max.apply(null, tints) - Math.min.apply(null, tints);
-    return { ok: rSpan > 0.08 && tSpan > 0.04, detail: 'radius spans ' + rSpan.toFixed(3) + ', tint spans ' + tSpan.toFixed(3) };
-  });
-  t('resizing is smooth and reversible', function () {
-    var s = st(6, 'smooth', { a: 0.02, b: 0.01, r: 0.10, l0: 0.3, l1: 0.9 }), base = palette(s), worst = 0;
-    var s2 = cloneState(s); setRadius(s2, 0.11);
-    var p2 = palette(s2); p2.colors.forEach(function (c, i) { worst = Math.max(worst, dist(c.lab, base.colors[i].lab)); });
-    var s3 = cloneState(s); setRadius(s3, 0.25); setRadius(s3, 0.10);
-    return { ok: worst < 0.02 && hx(s3) === hx(s), detail: 'a 0.01 change in radius moved a color by at most ' + worst.toFixed(4) + '; out and back gives the same palette' };
-  });
-  t('a dragged point lands where you drop it', function () {
-    var s = st(5, 'drag', { a: 0.02, b: 0.01, r: 0.12, l0: 0.3, l1: 0.9 }), bad = 0, rng = makeRng('drop');
-    for (var k = 0; k < 40; k++) {
-      var i = k % 5, L = labOf(s.trap, s.pts[i])[0], a = s.trap.a + (rng() - 0.5) * 0.14, b = s.trap.b + (rng() - 0.5) * 0.14;
-      if (!labInGamut([L, a, b])) continue;
-      dragDisc(s, i, a, b); var got = labOf(s.trap, s.pts[i]);
-      if (Math.abs(got[1] - a) > 1e-6 || Math.abs(got[2] - b) > 1e-6 || Math.abs(got[0] - L) > 1e-9) bad++;
+const SELF_TESTS = [
+  ['OKLab matches known values', () => {
+    const white = hexToLab('#ffffff'), black = hexToLab('#000000'), red = hexToLab('#ff0000');
+    const ok = Math.abs(white[0] - 1) < 1e-3 && Math.abs(white[1]) < 1e-3 && Math.abs(black[0]) < 1e-6 &&
+      Math.abs(red[0] - 0.628) < 2e-3 && Math.abs(red[1] - 0.2249) < 2e-3 && Math.abs(red[2] - 0.1258) < 2e-3;
+    return { ok, detail: `red is L ${red[0].toFixed(3)} a ${red[1].toFixed(3)} b ${red[2].toFixed(3)}` };
+  }],
+  ['hex to OKLab to hex is lossless', () => {
+    const random = createSeededRandom('roundtrip');
+    let mismatches = 0;
+    for (let i = 0; i < 500; i++) { const hex = rgbToHex([random(), random(), random()]); if (labToHex(hexToLab(hex)) !== hex) mismatches++; }
+    return { ok: mismatches === 0, detail: `500 random colors, ${mismatches} mismatches` };
+  }],
+  ['same seed, same palette. Different seeds differ', () => {
+    const distinct = new Set();
+    let repeatsDiffer = 0;
+    for (const seed of SEEDS) {
+      const first = paletteKey(createTestState(5, seed)), second = paletteKey(createTestState(5, seed));
+      if (first !== second) repeatsDiffer++;
+      distinct.add(first);
     }
-    var far = cloneState(s); dragDisc(far, 0, 0.5, 0.5);
-    var inside = Math.hypot(far.pts[0].x, far.pts[0].y) <= 1 + 1e-9;
-    var bar = cloneState(s); dragBar(bar, 1, 0.55);
-    var barOk = Math.abs(labOf(bar.trap, bar.pts[1])[0] - 0.55) < 1e-9 || labInGamut(labOf(bar.trap, bar.pts[1]));
-    return { ok: bad === 0 && inside && barOk, detail: 'on-target drops exact, drops outside the ring stop at the ring, bar drags set lightness' };
-  });
-  t('locked colors never move', function () {
-    var s = st(6, 'lock', TRAPS[1]); toggleLock(s, 1); toggleLock(s, 4);
-    var keep = [palette(s).hexes[1], palette(s).hexes[4]], bad = 0;
-    function chk(x) { var h = palette(x).hexes; if (h[1] !== keep[0] || h[4] !== keep[1]) bad++; }
-    var a = cloneState(s); setRadius(a, 0.2); chk(a);
-    a = cloneState(s); moveTrap(a, -0.1, 0.1); chk(a);
-    a = cloneState(s); setBand(a, 0.5, 0.7, 'bottom'); chk(a);
-    a = shuffle(s, 'zz'); chk(a);
-    a = newRegion(s, 'yy'); chk(a);
-    a = relax(s).state; chk(a);
-    return { ok: bad === 0, detail: 'survive resize, move, band edit, Shuffle, New region, Even out (' + bad + ' moved)' };
-  });
-  t('Shuffle re-rolls the lightness range, not the ring', function () {
-    var s = st(5, 'band', TRAPS[1]), l0s = [], l1s = [], spans = [], bad = 0, ringMoved = 0;
-    seeds.forEach(function (sd) {
-      var a = shuffle(s, sd), b = shuffle(s, sd), t = a.trap;
-      l0s.push(t.l0); l1s.push(t.l1); spans.push(t.l1 - t.l0);
-      if (hx(a) !== hx(b)) bad++;
-      if (t.a !== s.trap.a || t.b !== s.trap.b || t.r !== s.trap.r) ringMoved++;
-      if (t.l0 < BAND.lo - 1e-9 || t.l1 > BAND.hi + 1e-9 || t.l1 - t.l0 < BAND.spanMin - 1e-9 || t.l1 - t.l0 > BAND.spanMax + 1e-9) bad++;
-    });
-    var r0 = Math.max.apply(null, l0s) - Math.min.apply(null, l0s), r1 = Math.max.apply(null, l1s) - Math.min.apply(null, l1s), rs = Math.max.apply(null, spans) - Math.min.apply(null, spans);
-    return { ok: bad === 0 && ringMoved === 0 && r0 > 0.3 && r1 > 0.3 && rs > 0.25, detail: 'over 40 seeds the darkest tone ranges over ' + r0.toFixed(2) + ', the lightest over ' + r1.toFixed(2) + ', the width over ' + rs.toFixed(2) + '; same seed repeats; ring unchanged' };
-  });
-  t('Shuffle reaches dark, light and mixed palettes', function () {
-    var s = st(5, 'kinds', TRAPS[1]), dark = 0, light = 0, mixed = 0;
-    for (var k = 0; k < 200; k++) {
-      var t = shuffle(s, 'k' + k).trap, mid = (t.l0 + t.l1) / 2;
-      if (mid < 0.45) dark++; else if (mid > 0.65) light++; else mixed++;
+    return { ok: repeatsDiffer === 0 && distinct.size === SEEDS.length, detail: `${repeatsDiffer} repeats differ, ${distinct.size} distinct of ${SEEDS.length}` };
+  }],
+  ['every layout point sits inside the trap', () => {
+    let outside = 0;
+    for (let count = 3; count <= 8; count++) {
+      for (const seed of SEEDS) {
+        for (const point of generateHarmonyPoints(count, seed)) if (ringDistance(point) > 1 + 1e-9 || Math.abs(point.z) > 1) outside++;
+      }
     }
-    return { ok: dark >= 20 && light >= 20 && mixed >= 20, detail: 'of 200 shuffles: ' + dark + ' dark, ' + mixed + ' mixed, ' + light + ' light' };
-  });
-  t('shuffled palettes stay distinct and in-gamut at any lightness range', function () {
-    var lo = Infinity, ms = [], bad = 0;
-    [3, 5, 8].forEach(function (n) { seeds.forEach(function (sd) {
-      var a = shuffle(st(n, 'x', TRAPS[1]), sd), p = palette(a); lo = Math.min(lo, p.dmin); ms.push(p.dmin);
-      if (!p.colors.every(function (c) { return labInGamut(c.pos, 1e-3); })) bad++;
-    }); });
-    return { ok: lo > 0.03 && mean(ms) > 0.12 && bad === 0, detail: 'closest pair in 120 shuffles: ' + lo.toFixed(3) + ' (mean ' + mean(ms).toFixed(3) + ')' };
-  });
-  t('a shuffled lightness range always holds the locked colors', function () {
-    var bad = 0;
-    seeds.forEach(function (sd, k) {
-      var s = st(5, 'lk' + k, TRAPS[1]); toggleLock(s, k % 5);
-      var L = s.pts[k % 5].lock[0], a = shuffle(s, sd);
-      if (a.trap.l0 > L - BAND.pad + 1e-9 || a.trap.l1 < L + BAND.pad - 1e-9) bad++;
+    return { ok: outside === 0, detail: `counts 3 to 8, 40 seeds, ${outside} outside` };
+  }],
+  ['every color is a real sRGB color', () => {
+    const widestTrap = { a: 0, b: 0, radius: 0.3, lightnessMin: 0, lightnessMax: 1 };
+    let outside = 0;
+    for (const seed of SEEDS) for (const color of readPalette(createTestState(8, seed, widestTrap)).colors) if (!isLabInGamut(color.position, 1e-3)) outside++;
+    return { ok: outside === 0, detail: `widest trap, 8 colors, 40 seeds, ${outside} outside the gamut` };
+  }],
+  ['harmony templates keep swatches distinct', () => {
+    const distances = [];
+    for (const count of [3, 5, 8]) for (const trap of TEST_TRAPS) for (const seed of SEEDS.slice(0, 20)) distances.push(readPalette(createTestState(count, seed, trap)).minPairDistance);
+    const closest = Math.min(...distances);
+    return { ok: closest > 0.035 && mean(distances) > 0.12, detail: `closest pair in 720 palettes: ${closest.toFixed(3)} (mean ${mean(distances).toFixed(3)})` };
+  }],
+  ['60-30-10 chroma hierarchy: accent out-chromas ground and ink', () => {
+    let passing = 0;
+    for (const seed of SEEDS) {
+      const points = generateHarmonyPoints(5, seed);
+      const strongestMidtone = Math.max(...points.slice(1, 4).map(ringDistance));
+      if (strongestMidtone >= 0.90 && ringDistance(points[0]) <= 0.35 && ringDistance(points[4]) <= 0.35) passing++;
+    }
+    return { ok: passing === SEEDS.length, detail: `${passing} of ${SEEDS.length} palettes have quiet ground/ink and a rim hero accent` };
+  }],
+  ['shuffled palettes meet the WCAG AA contrast floor', () => {
+    let lowest = Infinity, below = 0;
+    for (const seed of SEEDS) {
+      const best = maxPairContrast(readPalette(shuffleNewRegion(createTestState(5, 'x'), seed)).hexes);
+      lowest = Math.min(lowest, best);
+      if (best < WCAG_AA_CONTRAST) below++;
+    }
+    return { ok: below === 0, detail: `40 mood shuffles, lowest max contrast ${lowest.toFixed(2)}:1 (${below} below ${WCAG_AA_CONTRAST}:1)` };
+  }],
+  ['shuffleNewRegion explores varied moods (tint and chroma)', () => {
+    const traps = SEEDS.map((seed) => shuffleNewRegion(createTestState(5, 'x'), seed).trap);
+    const radiusSpread = spread(traps.map((trap) => trap.radius)), tintSpread = spread(traps.map((trap) => Math.hypot(trap.a, trap.b)));
+    return { ok: radiusSpread > 0.08 && tintSpread > 0.04, detail: `radius spans ${radiusSpread.toFixed(3)}, tint spans ${tintSpread.toFixed(3)}` };
+  }],
+  ['resizing is smooth and reversible', () => {
+    const state = createTestState(6, 'smooth', { a: 0.02, b: 0.01, radius: 0.10, lightnessMin: 0.3, lightnessMax: 0.9 }), base = readPalette(state);
+    const nudged = setTrapRadius(cloneState(state), 0.11);
+    const largestMove = Math.max(...readPalette(nudged).colors.map((color, i) => labDistance(color.lab, base.colors[i].lab)));
+    const outAndBack = setTrapRadius(setTrapRadius(cloneState(state), 0.25), 0.10);
+    return { ok: largestMove < 0.02 && paletteKey(outAndBack) === paletteKey(state), detail: `a 0.01 change in radius moved a color by at most ${largestMove.toFixed(4)}; out and back gives the same palette` };
+  }],
+  ['a dragged point lands where you drop it', () => {
+    const state = createTestState(5, 'drag', { a: 0.02, b: 0.01, radius: 0.12, lightnessMin: 0.3, lightnessMax: 0.9 }), random = createSeededRandom('drop');
+    let misses = 0;
+    for (let k = 0; k < 40; k++) {
+      const index = k % 5, lightness = pointToLab(state.trap, state.points[index])[0];
+      const a = state.trap.a + (random() - 0.5) * 0.14, b = state.trap.b + (random() - 0.5) * 0.14;
+      if (!isLabInGamut([lightness, a, b])) continue;
+      movePointOnDisc(state, index, a, b);
+      const landed = pointToLab(state.trap, state.points[index]);
+      if (Math.abs(landed[1] - a) > 1e-6 || Math.abs(landed[2] - b) > 1e-6 || Math.abs(landed[0] - lightness) > 1e-9) misses++;
+    }
+    const farDrop = movePointOnDisc(cloneState(state), 0, 0.5, 0.5);
+    const staysInRing = ringDistance(farDrop.points[0]) <= 1 + 1e-9;
+    const barDrag = setPointLightness(cloneState(state), 1, 0.55), barLab = pointToLab(barDrag.trap, barDrag.points[1]);
+    const barOk = Math.abs(barLab[0] - 0.55) < 1e-9 || isLabInGamut(barLab);
+    return { ok: misses === 0 && staysInRing && barOk, detail: 'on-target drops exact, drops outside the ring stop at the ring, bar drags set lightness' };
+  }],
+  ['locked colors never move', () => {
+    const state = togglePointLock(togglePointLock(createTestState(6, 'lock'), 1), 4);
+    const { hexes } = readPalette(state), lockedHexes = [hexes[1], hexes[4]];
+    const variants = [
+      setTrapRadius(cloneState(state), 0.2),
+      moveTrapCenter(cloneState(state), -0.1, 0.1),
+      setLightnessBandEdge(cloneState(state), 'bottom', 0.5),
+      shuffleWithinRing(state, 'zz'),
+      shuffleNewRegion(state, 'yy')
+    ];
+    const moved = variants.filter((variant) => { const after = readPalette(variant).hexes; return after[1] !== lockedHexes[0] || after[4] !== lockedHexes[1]; }).length;
+    return { ok: moved === 0, detail: `survive resize, move, band edit, Shuffle, New region (${moved} moved)` };
+  }],
+  ['Shuffle re-rolls the lightness range, not the ring', () => {
+    const state = createTestState(5, 'band');
+    const minimums = [], maximums = [], spans = [];
+    let problems = 0, ringMoved = 0;
+    for (const seed of SEEDS) {
+      const first = shuffleWithinRing(state, seed), second = shuffleWithinRing(state, seed), { trap } = first;
+      const span = trap.lightnessMax - trap.lightnessMin;
+      minimums.push(trap.lightnessMin); maximums.push(trap.lightnessMax); spans.push(span);
+      if (paletteKey(first) !== paletteKey(second)) problems++;
+      if (trap.a !== state.trap.a || trap.b !== state.trap.b || trap.radius !== state.trap.radius) ringMoved++;
+      if (trap.lightnessMin < SHUFFLE_BAND.lightnessMin - 1e-9 || trap.lightnessMax > SHUFFLE_BAND.lightnessMax + 1e-9 ||
+        span < SHUFFLE_BAND.spanMin - 1e-9 || span > SHUFFLE_BAND.spanMax + 1e-9) problems++;
+    }
+    const minSpread = spread(minimums), maxSpread = spread(maximums), spanSpread = spread(spans);
+    return {
+      ok: problems === 0 && ringMoved === 0 && minSpread > 0.3 && maxSpread > 0.3 && spanSpread > 0.25,
+      detail: `over 40 seeds the darkest tone ranges over ${minSpread.toFixed(2)}, the lightest over ${maxSpread.toFixed(2)}, the width over ${spanSpread.toFixed(2)}; same seed repeats; ring unchanged`
+    };
+  }],
+  ['Shuffle reaches dark, light and mixed palettes', () => {
+    const state = createTestState(5, 'kinds');
+    let dark = 0, light = 0, mixed = 0;
+    for (let k = 0; k < 200; k++) {
+      const { trap } = shuffleWithinRing(state, `k${k}`), middle = (trap.lightnessMin + trap.lightnessMax) / 2;
+      if (middle < 0.45) dark++; else if (middle > 0.65) light++; else mixed++;
+    }
+    return { ok: dark >= 20 && light >= 20 && mixed >= 20, detail: `of 200 shuffles: ${dark} dark, ${mixed} mixed, ${light} light` };
+  }],
+  ['shuffled palettes stay distinct and in-gamut at any lightness range', () => {
+    const distances = [];
+    let outOfGamut = 0;
+    for (const count of [3, 5, 8]) {
+      for (const seed of SEEDS) {
+        const palette = readPalette(shuffleWithinRing(createTestState(count, 'x'), seed));
+        distances.push(palette.minPairDistance);
+        if (!palette.colors.every((color) => isLabInGamut(color.position, 1e-3))) outOfGamut++;
+      }
+    }
+    const closest = Math.min(...distances);
+    return { ok: closest > 0.03 && mean(distances) > 0.12 && outOfGamut === 0, detail: `closest pair in 120 shuffles: ${closest.toFixed(3)} (mean ${mean(distances).toFixed(3)})` };
+  }],
+  ['a shuffled lightness range always holds the locked colors', () => {
+    let leftOutside = 0;
+    SEEDS.forEach((seed, k) => {
+      const state = togglePointLock(createTestState(5, `lk${k}`), k % 5);
+      const lockedLightness = state.points[k % 5].lockedLab[0], { trap } = shuffleWithinRing(state, seed);
+      if (trap.lightnessMin > lockedLightness - SHUFFLE_BAND.lockPadding + 1e-9 || trap.lightnessMax < lockedLightness + SHUFFLE_BAND.lockPadding - 1e-9) leftOutside++;
     });
-    return { ok: bad === 0, detail: '40 shuffles with one locked color, ' + bad + ' left it outside the range' };
+    return { ok: leftOutside === 0, detail: `40 shuffles with one locked color, ${leftOutside} left it outside the range` };
+  }],
+  ['a locked color claims its neighborhood', () => {
+    const state = createTestState(5, 'claim'), lockedHex = readPalette(state).colors[2].hex;
+    togglePointLock(state, 2);
+    const shuffled = readPalette(shuffleWithinRing(state, 'other'));
+    const appearances = shuffled.hexes.filter((hex) => hex === lockedHex).length;
+    return { ok: appearances === 1 && shuffled.minPairDistance > 0.05, detail: `locked color appears once, closest pair after shuffle ${shuffled.minPairDistance.toFixed(3)}` };
+  }],
+  ['count changes keep the other colors', () => {
+    const state = createTestState(4, 'count'), grown = setColorCount(state, 7, 'c'), shrunk = setColorCount(createTestState(8, 'count'), 5, 'c');
+    const grownHexes = readPalette(grown).hexes;
+    const keepsFirstFour = grown.points.length === 7 && readPalette(state).hexes.every((hex, i) => grownHexes[i] === hex);
+    const lockedShrink = setColorCount(togglePointLock(togglePointLock(createTestState(6, 'cl'), 0), 3), 3, 'c');
+    const keepsLocks = lockedShrink.points.filter((point) => point.lockedLab).length === 2;
+    return { ok: keepsFirstFour && shrunk.points.length === 5 && keepsLocks, detail: '4 to 7 keeps the first four; 8 to 5 and a locked 6 to 3 behave' };
+  }],
+  ['a saved state restores exactly', () => {
+    const state = movePointOnDisc(togglePointLock(createTestState(7, 'save', TEST_TRAPS[2]), 2), 4, 0.05, 0.05);
+    const restored = JSON.parse(JSON.stringify(state));
+    return { ok: paletteKey(restored) === paletteKey(state), detail: '7 colors, one locked, one dragged' };
+  }],
+  ['contrast ratio math', () => {
+    const blackOnWhite = contrastRatio('#000000', '#ffffff'), sameOnSame = contrastRatio('#7a3b9c', '#7a3b9c');
+    return { ok: Math.abs(blackOnWhite - 21) < 1e-9 && Math.abs(sameOnSame - 1) < 1e-9, detail: `black on white ${blackOnWhite.toFixed(1)}, same on same ${sameOnSame.toFixed(1)}` };
+  }],
+  ['pairwise contrast matrix keeps Ground<->Ink and Ground<->Accent legible', () => {
+    let groundInkFails = 0, groundAccentPasses = 0;
+    for (const seed of SEEDS) {
+      const state = shuffleNewRegion(createTestState(5, 'm'), seed), { hexes } = readPalette(state);
+      const { groundIndex, inkIndex, accentIndex } = buildContrastMatrix(state);
+      if (contrastRatio(hexes[groundIndex], hexes[inkIndex]) < WCAG_AA_CONTRAST) groundInkFails++;
+      if (contrastRatio(hexes[groundIndex], hexes[accentIndex]) >= 2.2) groundAccentPasses++;
+    }
+    return { ok: groundInkFails === 0 && groundAccentPasses >= 34, detail: `40 shuffles: ${groundInkFails} Ground-Ink fails, ${groundAccentPasses}/40 Ground-Accent >= 2.2:1` };
+  }],
+  ['temperature scales chroma radius from Calm to Wild', () => {
+    const meanRadius = (temperature) => mean(SEEDS.slice(0, 25).map((seed) => shuffleNewRegion(setTemperature(createTestState(5, 't'), temperature), seed).trap.radius));
+    const calm = meanRadius(0.2), wild = meanRadius(0.9);
+    return { ok: wild > calm * 1.6, detail: `mean radius Calm ${calm.toFixed(3)} vs Wild ${wild.toFixed(3)}` };
+  }],
+  ['pigment bias rescues muddy dark yellow-green', () => {
+    const muddy = [0.34, -0.01, 0.08]; /* dark yellow-green around h=97 deg */
+    const refined = refinePigment(muddy);
+    const hueBefore = Math.atan2(muddy[2], muddy[1]) * 180 / Math.PI, hueAfter = Math.atan2(refined[2], refined[1]) * 180 / Math.PI;
+    const chromaBefore = Math.hypot(muddy[1], muddy[2]), chromaAfter = Math.hypot(refined[1], refined[2]);
+    return { ok: hueAfter < hueBefore - 5 && chromaAfter < chromaBefore, detail: `hue shifted ${hueBefore.toFixed(1)} -> ${hueAfter.toFixed(1)} deg, chroma ${chromaBefore.toFixed(3)} -> ${chromaAfter.toFixed(3)}` };
+  }]
+];
+
+/* Runs every test; a test that throws is reported as failed with the error message. */
+export function runSelfTests() {
+  return SELF_TESTS.map(([name, runTest]) => {
+    try {
+      const { ok, detail = '' } = runTest();
+      return { name, ok, detail };
+    } catch (error) {
+      console.error(`Self-test "${name}" threw: `, error);
+      return { name, ok: false, detail: `threw: ${error.message}` };
+    }
   });
-  t('a locked color claims its neighborhood', function () {
-    var s = st(5, 'claim', TRAPS[1]), target = palette(s).colors[2].hex; toggleLock(s, 2);
-    var a = shuffle(s, 'other'), h = palette(a).hexes, same = h.filter(function (x) { return x === target; }).length;
-    var d = palette(a).dmin;
-    return { ok: same === 1 && d > 0.05, detail: 'locked color appears once, closest pair after shuffle ' + d.toFixed(3) };
-  });
-  t('Even out is deterministic and spreads a clump', function () {
-    var s = st(5, 'clump', TRAPS[3]);
-    s.pts.forEach(function (p, i) { p.x = 0.05 * Math.cos(i); p.y = 0.05 * Math.sin(i); p.z = 0.04 * i - 0.08; });
-    var before = palette(s).dmin, r1 = relax(s).state, r2 = relax(s).state, after = palette(r1).dmin;
-    var inside = r1.pts.every(function (p) { return Math.hypot(p.x, p.y) <= 1 + 1e-6 && Math.abs(p.z) <= 1 + 1e-6; });
-    return { ok: hx(r1) === hx(r2) && after > before * 3 && inside, detail: 'closest pair ' + before.toFixed(3) + ' to ' + after.toFixed(3) + ', two runs identical' };
-  });
-  t('count changes keep the other colors', function () {
-    var s = st(4, 'count', TRAPS[1]), up = setCount(s, 7, 'c'), down = setCount(st(8, 'count', TRAPS[1]), 5, 'c');
-    var kept = up.pts.length === 7 && hx(s).split(',').every(function (h, i) { return palette(up).hexes[i] === h; });
-    var l = st(6, 'cl', TRAPS[1]); toggleLock(l, 0); toggleLock(l, 3); var dl = setCount(l, 3, 'c');
-    return { ok: kept && down.pts.length === 5 && dl.pts.filter(function (p) { return p.lock; }).length === 2, detail: '4 to 7 keeps the first four; 8 to 5 and a locked 6 to 3 behave' };
-  });
-  t('a saved state restores exactly', function () {
-    var s = st(7, 'save', TRAPS[2]); toggleLock(s, 2); dragDisc(s, 4, 0.05, 0.05);
-    var back = JSON.parse(JSON.stringify(s));
-    return { ok: hx(back) === hx(s), detail: '7 colors, one locked, one dragged' };
-  });
-  t('contrast ratio math', function () {
-    var bw = contrastRatio('#000000', '#ffffff'), same = contrastRatio('#7a3b9c', '#7a3b9c');
-    return { ok: Math.abs(bw - 21) < 1e-9 && Math.abs(same - 1) < 1e-9, detail: 'black on white ' + bw.toFixed(1) + ', same on same ' + same.toFixed(1) };
-  });
-  t('pairwise contrast matrix keeps Ground<->Ink and Ground<->Accent legible', function () {
-    var giBad = 0, gaOk = 0;
-    seeds.forEach(function (sd) {
-      var s = newRegion(st(5, 'm', TRAPS[1]), sd), p = palette(s), cm = contrastMatrix(s);
-      var gi = contrastRatio(p.hexes[cm.ground], p.hexes[cm.ink]);
-      var ga = contrastRatio(p.hexes[cm.ground], p.hexes[cm.accent]);
-      if (gi < MIN_CONTRAST) giBad++;
-      if (ga >= 2.2) gaOk++;
-    });
-    return { ok: giBad === 0 && gaOk >= 34, detail: '40 shuffles: ' + giBad + ' Ground-Ink fails, ' + gaOk + '/40 Ground-Accent >= 2.2:1' };
-  });
-  t('temperature scales chroma radius from Calm to Wild', function () {
-    var calmRs = [], wildRs = [];
-    seeds.slice(0, 25).forEach(function (sd) {
-      var sC = setTemp(st(5, 't', TRAPS[1]), 0.2), sW = setTemp(st(5, 't', TRAPS[1]), 0.9);
-      calmRs.push(newRegion(sC, sd).trap.r);
-      wildRs.push(newRegion(sW, sd).trap.r);
-    });
-    var mC = mean(calmRs), mW = mean(wildRs);
-    return { ok: mW > mC * 1.6, detail: 'mean radius Calm ' + mC.toFixed(3) + ' vs Wild ' + mW.toFixed(3) };
-  });
-  t('pigment bias rescues muddy dark yellow-green', function () {
-    var muddy = [0.34, -0.01, 0.08]; /* dark yellow-green around h=97 deg */
-    var out = refinePigment(muddy);
-    var h0 = Math.atan2(muddy[2], muddy[1]) * 180 / Math.PI;
-    var h1 = Math.atan2(out[2], out[1]) * 180 / Math.PI;
-    var c0 = Math.hypot(muddy[1], muddy[2]), c1 = Math.hypot(out[1], out[2]);
-    return { ok: h1 < h0 - 5 && c1 < c0, detail: 'hue shifted ' + h0.toFixed(1) + ' -> ' + h1.toFixed(1) + ' deg, chroma ' + c0.toFixed(3) + ' -> ' + c1.toFixed(3) };
-  });
-  return out;
 }
-export function runTest(item) {
-  var ok = false, detail = '';
-  try { var r = item.fn(); ok = r.ok; detail = r.detail || ''; } catch (e) { detail = 'threw: ' + e.message; }
-  return { name: item.name, ok: ok, detail: detail };
-}
-export function runTests() { return testSuite().map(runTest); }

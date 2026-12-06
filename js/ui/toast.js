@@ -1,20 +1,46 @@
 /* Toast messages and copying to the clipboard. */
 
-import { $, el } from './dom.js';
+import { requireElement, createHtmlElement } from './dom.js';
 
-var toastEl = $('#toast'), toastTimer = 0;
+const TOAST_VISIBLE_MS = 1600;
+const COPY_BLOCKED_MESSAGE = 'Copy blocked by the browser.';
+const toastElement = requireElement('#toast');
+let hideToastTimer = 0;
 
-export function toast(msg) {
-  toastEl.textContent = msg; toastEl.classList.add('show');
-  clearTimeout(toastTimer); toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 1600);
+export function showToast(message) {
+  toastElement.textContent = message;
+  toastElement.classList.add('show');
+  clearTimeout(hideToastTimer);
+  hideToastTimer = setTimeout(() => toastElement.classList.remove('show'), TOAST_VISIBLE_MS);
 }
-export function copyText(text, msg) {
-  function fallback() {
-    var ta = el('textarea', '', document.body);
-    ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0;width:1px;height:1px';
-    try { ta.select(); toast(document.execCommand('copy') ? msg : 'Copy blocked by the browser.'); } catch (e) { toast('Copy blocked by the browser.'); }
-    document.body.removeChild(ta);
+
+/* Fallback for pages without the async Clipboard API (for example plain http on a LAN address). */
+function copyWithHiddenTextarea(text, successMessage) {
+  const textarea = createHtmlElement('textarea', '', document.body);
+  textarea.value = text;
+  textarea.readOnly = true;
+  textarea.style.cssText = 'position:fixed;opacity:0;top:0;left:0;width:1px;height:1px';
+  try {
+    textarea.select();
+    showToast(document.execCommand('copy') ? successMessage : COPY_BLOCKED_MESSAGE);
+  } catch (error) {
+    console.error('copyText: hidden-textarea fallback failed: ', error);
+    showToast(COPY_BLOCKED_MESSAGE);
+  } finally {
+    textarea.remove();
   }
-  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { toast(msg); }, fallback);
-  else fallback();
+}
+
+export async function copyText(text, successMessage) {
+  if (!navigator.clipboard?.writeText) {
+    copyWithHiddenTextarea(text, successMessage);
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(successMessage);
+  } catch (error) {
+    console.error('copyText: Clipboard API refused, trying the fallback: ', error);
+    copyWithHiddenTextarea(text, successMessage);
+  }
 }

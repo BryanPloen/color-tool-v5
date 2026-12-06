@@ -1,61 +1,99 @@
 /* Pointer and keyboard input on the editor: drag dots, the ring, the knob and the lightness band. */
 
-import { normTrap, dragDisc, dragBar, setRadius, moveTrap, setBand, shiftBand } from '../model.js';
-import { $ } from './dom.js';
+import { movePointOnDisc, setPointLightness, setTrapRadius, moveTrapCenter, setLightnessBandEdge, shiftLightnessBand } from '../model.js';
+import { requireElement } from './dom.js';
 import { app } from './store.js';
-import { CXp, CYp, S, BH, px, py, by, Lfy, toSvg } from './editor.js';
-import { draw, schedule, select, updateHot } from './render.js';
-import { snap, commit, cancelAnim } from './history.js';
+import { DISC_UNITS_PER_AB, BAR_HEIGHT, discX, discY, discXToA, discYToB, barY, barYToLightness, pointerToViewBox } from './editor.js';
+import { drawView, scheduleDraw, selectColor, refreshHighlight } from './render.js';
+import { snapshotState, commitHistory, cancelTween } from './history.js';
+
+const KEY_STEP_AB = 0.004, KEY_STEP_AB_WITH_SHIFT = 0.02;
+const KEY_STEP_LIGHTNESS = 0.01, KEY_STEP_LIGHTNESS_WITH_SHIFT = 0.05;
+/* key -> [a direction, b direction, lightness direction] */
+const KEY_DIRECTIONS = {
+  ArrowLeft: [-1, 0, 0], ArrowRight: [1, 0, 0], ArrowUp: [0, 1, 0], ArrowDown: [0, -1, 0],
+  PageUp: [0, 0, 1], PageDown: [0, 0, -1]
+};
 
 export function initEditorInput() {
-  var svg = $('#ed'), drag = null;
+  const editorSvg = requireElement('#editor');
+  let drag = null;
 
-  svg.addEventListener('pointerdown', function (e) {
-    var t = e.target.closest && e.target.closest('[data-role]'); if (!t) return;
-    e.preventDefault(); cancelAnim(); draw(app.state);
-    var role = t.getAttribute('data-role'), i = t.hasAttribute('data-i') ? +t.getAttribute('data-i') : -1, pt = toSvg(e), c = i >= 0 ? app.pal.colors[i] : null, tr = app.state.trap;
-    drag = { role: role, i: i, id: e.pointerId, before: snap(), ox: 0, oy: 0, y0: pt.y, trap0: JSON.parse(JSON.stringify(tr)) };
-    if (role === 'pd') { drag.ox = px(c.pos[1]) - pt.x; drag.oy = py(c.pos[2]) - pt.y; }
-    else if (role === 'pb') drag.oy = by(c.pos[0]) - pt.y;
-    else if (role === 'move') { drag.ox = px(tr.a) - pt.x; drag.oy = py(tr.b) - pt.y; }
-    if (i >= 0) select(i);
-    try { svg.setPointerCapture(e.pointerId); } catch (err) { /* capture is optional */ }
-    svg.classList.add('dragging'); schedule();
+  editorSvg.addEventListener('pointerdown', (event) => {
+    const target = event.target.closest('[data-role]');
+    const pointer = pointerToViewBox(event);
+    if (!target || !pointer) return;
+    event.preventDefault();
+    cancelTween();
+    drawView(app.state);
+    const { role } = target.dataset, index = target.dataset.index === undefined ? -1 : Number(target.dataset.index);
+    const color = index >= 0 ? app.palette.colors[index] : null, { trap } = app.state;
+    drag = { role, index, pointerId: event.pointerId, beforeSnapshot: snapshotState(), offsetX: 0, offsetY: 0, startY: pointer.y, trapAtStart: structuredClone(trap) };
+    if (role === 'disc-point') { drag.offsetX = discX(color.position[1]) - pointer.x; drag.offsetY = discY(color.position[2]) - pointer.y; }
+    else if (role === 'bar-point') drag.offsetY = barY(color.position[0]) - pointer.y;
+    else if (role === 'move-trap') { drag.offsetX = discX(trap.a) - pointer.x; drag.offsetY = discY(trap.b) - pointer.y; }
+    if (index >= 0) selectColor(index);
+    editorSvg.setPointerCapture(event.pointerId);
+    editorSvg.classList.add('dragging');
+    scheduleDraw();
   });
-  svg.addEventListener('pointermove', function (e) {
-    if (!drag || e.pointerId !== drag.id) return;
-    var pt = toSvg(e), d = drag, state = app.state;
-    if (d.role === 'pd') dragDisc(state, d.i, (pt.x + d.ox - CXp) / S, -(pt.y + d.oy - CYp) / S);
-    else if (d.role === 'pb') dragBar(state, d.i, Lfy(pt.y + d.oy));
-    else if (d.role === 'ring') setRadius(state, Math.hypot(pt.x - px(state.trap.a), pt.y - py(state.trap.b)) / S);
-    else if (d.role === 'move') moveTrap(state, (pt.x + d.ox - CXp) / S, -(pt.y + d.oy - CYp) / S);
-    else if (d.role === 'btop') setBand(state, 0, Lfy(pt.y), 'top');
-    else if (d.role === 'bbot') setBand(state, Lfy(pt.y), 0, 'bottom');
-    else if (d.role === 'bmove') { state.trap = normTrap(d.trap0); shiftBand(state, -(pt.y - d.y0) / BH); }
-    schedule();
-  });
-  function endDrag(e) {
-    if (!drag || (e && e.pointerId !== drag.id)) return;
-    var d = drag; drag = null; svg.classList.remove('dragging');
-    try { svg.releasePointerCapture(d.id); } catch (err) { /* already released */ }
-    if (snap() !== d.before) commit(d.before);
-    draw(app.state);
-  }
-  svg.addEventListener('pointerup', endDrag); svg.addEventListener('pointercancel', endDrag);
-  svg.addEventListener('pointerover', function (e) { var t = e.target.closest && e.target.closest('[data-i]'); if (t && !drag) { app.hover = +t.getAttribute('data-i'); updateHot(); } });
-  svg.addEventListener('pointerout', function (e) { var t = e.target.closest && e.target.closest('[data-i]'); if (t && !drag) { app.hover = -1; updateHot(); } });
 
-  svg.addEventListener('keydown', function (e) {
-    var t = e.target.closest && e.target.closest('[data-role="pd"]'); if (!t) return;
-    var i = +t.getAttribute('data-i'), c = app.pal.colors[i], k = e.key, step = e.shiftKey ? 0.02 : 0.004, before = snap(), moved = true, state = app.state;
-    if (k === 'ArrowLeft') dragDisc(state, i, c.pos[1] - step, c.pos[2]);
-    else if (k === 'ArrowRight') dragDisc(state, i, c.pos[1] + step, c.pos[2]);
-    else if (k === 'ArrowUp') dragDisc(state, i, c.pos[1], c.pos[2] + step);
-    else if (k === 'ArrowDown') dragDisc(state, i, c.pos[1], c.pos[2] - step);
-    else if (k === 'PageUp') dragBar(state, i, c.pos[0] + (e.shiftKey ? 0.05 : 0.01));
-    else if (k === 'PageDown') dragBar(state, i, c.pos[0] - (e.shiftKey ? 0.05 : 0.01));
-    else moved = false;
-    if (!moved) return;
-    e.preventDefault(); select(i); commit(before, 'key' + i); draw(app.state);
+  editorSvg.addEventListener('pointermove', (event) => {
+    if (drag?.pointerId !== event.pointerId) return;
+    const pointer = pointerToViewBox(event);
+    if (!pointer) return;
+    const { state } = app, x = pointer.x + drag.offsetX, y = pointer.y + drag.offsetY;
+    switch (drag.role) {
+      case 'disc-point': movePointOnDisc(state, drag.index, discXToA(x), discYToB(y)); break;
+      case 'bar-point': setPointLightness(state, drag.index, barYToLightness(y)); break;
+      case 'resize-ring': setTrapRadius(state, Math.hypot(pointer.x - discX(state.trap.a), pointer.y - discY(state.trap.b)) / DISC_UNITS_PER_AB); break;
+      case 'move-trap': moveTrapCenter(state, discXToA(x), discYToB(y)); break;
+      case 'band-top': setLightnessBandEdge(state, 'top', barYToLightness(pointer.y)); break;
+      case 'band-bottom': setLightnessBandEdge(state, 'bottom', barYToLightness(pointer.y)); break;
+      case 'move-band':
+        state.trap = structuredClone(drag.trapAtStart);
+        shiftLightnessBand(state, -(pointer.y - drag.startY) / BAR_HEIGHT);
+        break;
+      default: throw new Error(`editor-input: unknown drag role "${drag.role}"`);
+    }
+    scheduleDraw();
+  });
+
+  /* The browser releases pointer capture by itself after pointerup and pointercancel. */
+  const endDrag = (event) => {
+    if (drag?.pointerId !== event.pointerId) return;
+    const { beforeSnapshot } = drag;
+    drag = null;
+    editorSvg.classList.remove('dragging');
+    if (snapshotState() !== beforeSnapshot) commitHistory(beforeSnapshot);
+    drawView(app.state);
+  };
+  editorSvg.addEventListener('pointerup', endDrag);
+  editorSvg.addEventListener('pointercancel', endDrag);
+
+  const setHoveredFrom = (event, isEntering) => {
+    const target = event.target.closest('[data-index]');
+    if (!target || drag) return;
+    app.hoveredIndex = isEntering ? Number(target.dataset.index) : -1;
+    refreshHighlight();
+  };
+  editorSvg.addEventListener('pointerover', (event) => setHoveredFrom(event, true));
+  editorSvg.addEventListener('pointerout', (event) => setHoveredFrom(event, false));
+
+  editorSvg.addEventListener('keydown', (event) => {
+    const target = event.target.closest('[data-role="disc-point"]'), direction = KEY_DIRECTIONS[event.key];
+    if (!target || !direction) return;
+    const [aDirection, bDirection, lightnessDirection] = direction;
+    const index = Number(target.dataset.index), { position } = app.palette.colors[index], beforeSnapshot = snapshotState();
+    if (lightnessDirection) {
+      setPointLightness(app.state, index, position[0] + lightnessDirection * (event.shiftKey ? KEY_STEP_LIGHTNESS_WITH_SHIFT : KEY_STEP_LIGHTNESS));
+    } else {
+      const step = event.shiftKey ? KEY_STEP_AB_WITH_SHIFT : KEY_STEP_AB;
+      movePointOnDisc(app.state, index, position[1] + aDirection * step, position[2] + bDirection * step);
+    }
+    event.preventDefault();
+    selectColor(index);
+    commitHistory(beforeSnapshot, `key${index}`);
+    drawView(app.state);
   });
 }

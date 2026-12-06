@@ -1,32 +1,33 @@
 /* Equilibrium Studio: color math (sRGB, OKLab, gamut, contrast) and a seeded random generator. */
 
-export function clamp(x, lo, hi) { return x < lo ? lo : x > hi ? hi : x; }
-export function lerp(a, b, t) { return a + (b - a) * t; }
-export function frac(x) { return x - Math.floor(x); }
-export function srgbToLinear(c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
-export function linearToSrgb(c) { return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055; }
-export function hexToRgb(hex) {
-  var h = String(hex).replace('#', '');
-  return [0, 2, 4].map(function (i) { return parseInt(h.slice(i, i + 2), 16) / 255; });
+export const clamp = (value, min, max) => (value < min ? min : value > max ? max : value);
+export const lerp = (from, to, amount) => from + (to - from) * amount;
+
+const srgbToLinear = (channel) => (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+export const linearToSrgb = (channel) => (channel <= 0.0031308 ? 12.92 * channel : 1.055 * channel ** (1 / 2.4) - 0.055);
+
+function hexToRgb(hex) {
+  const digits = String(hex).replace('#', '');
+  return [0, 2, 4].map((offset) => parseInt(digits.slice(offset, offset + 2), 16) / 255);
 }
 export function rgbToHex(rgb) {
-  return '#' + rgb.map(function (v) { return Math.round(clamp(v, 0, 1) * 255).toString(16).padStart(2, '0'); }).join('');
+  return '#' + rgb.map((channel) => Math.round(clamp(channel, 0, 1) * 255).toString(16).padStart(2, '0')).join('');
 }
-export function isHex(s) { return /^#?[0-9a-f]{6}$/i.test(String(s).trim()); }
-export function linToLab(r, g, b) {
-  var l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-  var m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-  var s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+
+function linearRgbToLab(red, green, blue) {
+  const l = Math.cbrt(0.4122214708 * red + 0.5363325363 * green + 0.0514459929 * blue);
+  const m = Math.cbrt(0.2119034982 * red + 0.6806995451 * green + 0.1073969566 * blue);
+  const s = Math.cbrt(0.0883024619 * red + 0.2817188376 * green + 0.6299787005 * blue);
   return [
     0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
     1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
     0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
   ];
 }
-export function labToLin(L, a, b) {
-  var l = L + 0.3963377774 * a + 0.2158037573 * b;
-  var m = L - 0.1055613458 * a - 0.0638541728 * b;
-  var s = L - 0.0894841775 * a - 1.2914855480 * b;
+export function labToLinearRgb(lightness, a, b) {
+  let l = lightness + 0.3963377774 * a + 0.2158037573 * b;
+  let m = lightness - 0.1055613458 * a - 0.0638541728 * b;
+  let s = lightness - 0.0894841775 * a - 1.2914855480 * b;
   l = l * l * l; m = m * m * m; s = s * s * s;
   return [
     4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
@@ -34,57 +35,67 @@ export function labToLin(L, a, b) {
     -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
   ];
 }
-export function hexToLab(hex) { var c = hexToRgb(hex).map(srgbToLinear); return linToLab(c[0], c[1], c[2]); }
-export function labInGamut(lab, eps) {
-  eps = eps === undefined ? 1e-4 : eps;
-  var c = labToLin(lab[0], lab[1], lab[2]);
-  return c[0] >= -eps && c[0] <= 1 + eps && c[1] >= -eps && c[1] <= 1 + eps && c[2] >= -eps && c[2] <= 1 + eps;
+export function hexToLab(hex) {
+  const [red, green, blue] = hexToRgb(hex).map(srgbToLinear);
+  return linearRgbToLab(red, green, blue);
+}
+export function isLabInGamut(lab, tolerance = 1e-4) {
+  return labToLinearRgb(...lab).every((channel) => channel >= -tolerance && channel <= 1 + tolerance);
 }
 /* Keep lightness and hue, reduce chroma until the color fits sRGB. */
 export function clipToGamut(lab) {
-  var L = clamp(lab[0], 0, 1), a = lab[1], b = lab[2];
-  if (labInGamut([L, a, b])) return [L, a, b];
-  var C = Math.hypot(a, b);
-  if (C < 1e-9) return [L, 0, 0];
-  var ca = a / C, cb = b / C, lo = 0, hi = C;
-  for (var i = 0; i < 22; i++) {
-    var mid = (lo + hi) / 2;
-    if (labInGamut([L, ca * mid, cb * mid])) lo = mid; else hi = mid;
+  const lightness = clamp(lab[0], 0, 1), [, a, b] = lab;
+  if (isLabInGamut([lightness, a, b])) return [lightness, a, b];
+  const chroma = Math.hypot(a, b);
+  if (chroma < 1e-9) return [lightness, 0, 0];
+  const unitA = a / chroma, unitB = b / chroma;
+  let fitsChroma = 0, failsChroma = chroma;
+  for (let step = 0; step < 22; step++) {
+    const middle = (fitsChroma + failsChroma) / 2;
+    if (isLabInGamut([lightness, unitA * middle, unitB * middle])) fitsChroma = middle; else failsChroma = middle;
   }
-  return [L, ca * lo, cb * lo];
+  return [lightness, unitA * fitsChroma, unitB * fitsChroma];
 }
 export function labToHex(lab) {
-  var g = clipToGamut(lab), c = labToLin(g[0], g[1], g[2]);
-  return rgbToHex(c.map(linearToSrgb));
+  const [lightness, a, b] = clipToGamut(lab);
+  return rgbToHex(labToLinearRgb(lightness, a, b).map(linearToSrgb));
 }
-export function dist(p, q) {
-  var x = p[0] - q[0], y = p[1] - q[1], z = p[2] - q[2];
-  return Math.sqrt(x * x + y * y + z * z);
+export function labDistance(first, second) {
+  const dL = first[0] - second[0], dA = first[1] - second[1], dB = first[2] - second[2];
+  return Math.sqrt(dL * dL + dA * dA + dB * dB);
 }
-export function lchOf(lab) {
-  var h = Math.atan2(lab[2], lab[1]) * 180 / Math.PI;
-  return { L: lab[0], C: Math.hypot(lab[1], lab[2]), h: h < 0 ? h + 360 : h };
+
+function relativeLuminance(hex) {
+  const [red, green, blue] = hexToRgb(hex).map(srgbToLinear);
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
 }
-export function relLuminance(hex) { var c = hexToRgb(hex).map(srgbToLinear); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
-export function contrastRatio(h1, h2) {
-  var a = relLuminance(h1), b = relLuminance(h2);
-  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+export function contrastRatio(firstHex, secondHex) {
+  const first = relativeLuminance(firstHex), second = relativeLuminance(secondHex);
+  return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
 }
-export function makeRng(seed) {
-  var str = String(seed), h = 1779033703 ^ str.length;
-  for (var i = 0; i < str.length; i++) { h = Math.imul(h ^ str.charCodeAt(i), 3432918353); h = (h << 13) | (h >>> 19); }
-  h = Math.imul(h ^ (h >>> 16), 2246822507); h = Math.imul(h ^ (h >>> 13), 3266489909);
-  var a = (h ^ (h >>> 16)) >>> 0;
-  return function () {
-    a = (a + 0x6D2B79F5) | 0;
-    var t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+/* The highest WCAG contrast ratio of any pair in the list. */
+export function maxPairContrast(hexes) {
+  let best = 1;
+  hexes.forEach((first, i) => { for (const second of hexes.slice(i + 1)) best = Math.max(best, contrastRatio(first, second)); });
+  return best;
+}
+
+export function createSeededRandom(seed) {
+  const text = String(seed);
+  let hash = 1779033703 ^ text.length;
+  for (let i = 0; i < text.length; i++) { hash = Math.imul(hash ^ text.charCodeAt(i), 3432918353); hash = (hash << 13) | (hash >>> 19); }
+  hash = Math.imul(hash ^ (hash >>> 16), 2246822507); hash = Math.imul(hash ^ (hash >>> 13), 3266489909);
+  let generatorState = (hash ^ (hash >>> 16)) >>> 0;
+  return () => {
+    generatorState = (generatorState + 0x6D2B79F5) | 0;
+    let mixed = Math.imul(generatorState ^ (generatorState >>> 15), 1 | generatorState);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
   };
 }
-export function newSeed(rng) {
-  rng = rng || Math.random;
-  var chars = 'abcdefghjkmnpqrstuvwxyz23456789', out = '';
-  for (var i = 0; i < 4; i++) out += chars[Math.floor(rng() * chars.length)];
-  return out;
+const SEED_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+export function createRandomSeed() {
+  let seed = '';
+  for (let i = 0; i < 4; i++) seed += SEED_ALPHABET[Math.floor(Math.random() * SEED_ALPHABET.length)];
+  return seed;
 }

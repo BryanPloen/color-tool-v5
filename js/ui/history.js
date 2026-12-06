@@ -1,45 +1,77 @@
 /* Undo and redo, and the tween between two states. */
 
 import { clamp, lerp } from '../color.js';
-import { reduceMotion } from './dom.js';
+import { prefersReducedMotion } from './dom.js';
 import { app } from './store.js';
-import { draw } from './render.js';
+import { drawView } from './render.js';
 
-var lastMerge = { key: '', t: 0 }, anim = 0;
+const HISTORY_LIMIT = 120;
+const MERGE_WINDOW_MS = 700;
+const UNDO_TWEEN_MS = 260;
+
+let lastMerge = { key: '', time: 0 }, tweenFrame = 0;
 
 /* ---------- history ---------- */
-export function snap() { return JSON.stringify(app.state); }
-export function commit(before, key) {
-  var now = performance.now();
-  if (key && lastMerge.key === key && now - lastMerge.t < 700) { lastMerge.t = now; app.future = []; return; }
-  lastMerge = { key: key || '', t: key ? now : 0 };
-  app.past.push(before); if (app.past.length > 120) app.past.shift(); app.future = [];
+export const snapshotState = () => JSON.stringify(app.state);
+
+/* Record the state from before an edit. Edits with the same mergeKey inside MERGE_WINDOW_MS become one undo step. */
+export function commitHistory(beforeSnapshot, mergeKey = '') {
+  const now = performance.now();
+  if (mergeKey && lastMerge.key === mergeKey && now - lastMerge.time < MERGE_WINDOW_MS) {
+    lastMerge.time = now;
+    app.redoStack = [];
+    return;
+  }
+  lastMerge = { key: mergeKey, time: mergeKey ? now : 0 };
+  app.undoStack.push(beforeSnapshot);
+  if (app.undoStack.length > HISTORY_LIMIT) app.undoStack.shift();
+  app.redoStack = [];
 }
-export function undo() { if (!app.past.length) return; cancelAnim(); app.future.push(snap()); tweenTo(JSON.parse(app.past.pop()), 260); }
-export function redo() { if (!app.future.length) return; cancelAnim(); app.past.push(snap()); tweenTo(JSON.parse(app.future.pop()), 260); }
+export function undo() {
+  if (!app.undoStack.length) return;
+  app.redoStack.push(snapshotState());
+  tweenToState(JSON.parse(app.undoStack.pop()), UNDO_TWEEN_MS);
+}
+export function redo() {
+  if (!app.redoStack.length) return;
+  app.undoStack.push(snapshotState());
+  tweenToState(JSON.parse(app.redoStack.pop()), UNDO_TWEEN_MS);
+}
 
 /* ---------- motion ---------- */
-export function cancelAnim() { if (anim) { cancelAnimationFrame(anim); anim = 0; } }
-function lerpState(a, b, t) {
-  return {
-    seed: b.seed,
-    temp: b.temp,
-    specimen: b.specimen,
-    trap: { a: lerp(a.trap.a, b.trap.a, t), b: lerp(a.trap.b, b.trap.b, t), r: lerp(a.trap.r, b.trap.r, t), l0: lerp(a.trap.l0, b.trap.l0, t), l1: lerp(a.trap.l1, b.trap.l1, t) },
-    pts: b.pts.map(function (q, i) {
-      var p = a.pts[i];
-      if (p.lock || q.lock) return q;
-      return { x: lerp(p.x, q.x, t), y: lerp(p.y, q.y, t), z: lerp(p.z, q.z, t), lock: null };
-    })
-  };
+export function cancelTween() {
+  if (!tweenFrame) return;
+  cancelAnimationFrame(tweenFrame);
+  tweenFrame = 0;
 }
-export function tweenTo(next, ms) {
-  cancelAnim();
-  var from = app.state; app.state = next;
-  if (reduceMotion || from.pts.length !== next.pts.length || !ms) { draw(app.state); return; }
-  var t0 = performance.now();
-  (function tick(now) {
-    var t = clamp((now - t0) / ms, 0, 1), e = 1 - Math.pow(1 - t, 3);
-    if (t < 1) { draw(lerpState(from, next, e)); anim = requestAnimationFrame(tick); } else { anim = 0; draw(app.state); }
-  })(t0);
+function interpolateStates(from, to, amount) {
+  const trap = Object.fromEntries(Object.keys(to.trap).map((key) => [key, lerp(from.trap[key], to.trap[key], amount)]));
+  const points = to.points.map((target, i) => {
+    const start = from.points[i];
+    if (start.lockedLab || target.lockedLab) return target;
+    return { x: lerp(start.x, target.x, amount), y: lerp(start.y, target.y, amount), z: lerp(start.z, target.z, amount), lockedLab: null };
+  });
+  return { ...to, trap, points };
+}
+/* app.state becomes `next` at once; only the drawing eases toward it. */
+export function tweenToState(next, durationMs) {
+  cancelTween();
+  const from = app.state;
+  app.state = next;
+  if (prefersReducedMotion || from.points.length !== next.points.length) {
+    drawView(app.state);
+    return;
+  }
+  const startTime = performance.now();
+  const drawFrame = (now) => {
+    const progress = clamp((now - startTime) / durationMs, 0, 1), eased = 1 - (1 - progress) ** 3;
+    if (progress < 1) {
+      drawView(interpolateStates(from, next, eased));
+      tweenFrame = requestAnimationFrame(drawFrame);
+    } else {
+      tweenFrame = 0;
+      drawView(app.state);
+    }
+  };
+  drawFrame(startTime);
 }
