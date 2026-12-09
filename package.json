@@ -1,0 +1,20 @@
+{
+  "name": "equilibrium-palette",
+  "version": "1.0.0",
+  "description": "Perceptual OKLab color palette generator for CDN and ESM consumption.",
+  "type": "module",
+  "main": "./dist/equilibrium.min.js",
+  "module": "./dist/equilibrium.min.js",
+  "exports": {
+    ".": "./dist/equilibrium.min.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "esbuild js/api.js --bundle --minify --format=esm --outfile=dist/equilibrium.min.js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}
