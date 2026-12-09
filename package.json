@@ -1,6 +1,8 @@
 {
   "name": "equilibrium-palette",
   "version": "1.0.0",
+  "private": true,
+  "license": "UNLICENSED",
   "description": "Perceptual OKLab color palette generator for CDN and ESM consumption.",
   "type": "module",
   "main": "./dist/equilibrium.min.js",

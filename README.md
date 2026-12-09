@@ -66,3 +66,8 @@ The CDN bundle also exports `assignColorRoles`, `contrastRatio`, `hexToLab`, and
    git push origin v1.0.1
    ```
 4. Update the version in your CDN import URL (`@v1.0.0` → `@v1.0.1`).
+
+## License
+
+Copyright (c) 2026 Bryan Ploen. All rights reserved. See [LICENSE](LICENSE).
+
